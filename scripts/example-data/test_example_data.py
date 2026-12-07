@@ -60,9 +60,12 @@ def test_qsm_report_matches_figure(acquisitions):
         "QSM_Consensus_Guidelines_v1.0.json",
         "Quantitative Susceptibility Mapping (QSM)",
     )
-    assert Counter(r["status"] for r in results) == {"pass": 8, "fail": 2, "warning": 1}
+    assert Counter(r["status"] for r in results) == {"pass": 12, "fail": 1, "warning": 9}
 
     by_status = {s: [r["message"] for r in results if r["status"] == s] for s in ("fail", "warning")}
     assert any("spacing not uniform" in m and "[7.5, 7.5, 6.0, 7.5]" in m for m in by_status["fail"])
-    assert any("220 Hz/pixel" in m and "300" in m for m in by_status["fail"])
+    assert any("220 Hz/pixel" in m and "300" in m for m in by_status["warning"])
     assert any("First TE could be shorter (6.0 ms)" in m for m in by_status["warning"])
+    # The other 7 warnings are bridge-protocol reference values the session differs from
+    # (TR, PixelBandwidth and the five reference echo times).
+    assert sum("Series 'TE" in m for m in by_status["warning"]) == 5

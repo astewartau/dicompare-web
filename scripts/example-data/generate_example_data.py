@@ -15,10 +15,12 @@ It holds two acquisitions from a fictional 3T Siemens session:
   against the "QSM Consensus Guidelines" schema. It is deliberately imperfect:
     - echo times 6.0, 13.5, 21.0, 27.0, 34.5 ms give spacings of
       7.5, 7.5, 6.0, 7.5 ms (fails "Uniform Echo Spacing");
-    - PixelBandwidth 300 Hz/pixel at 3T (fails "Readout Bandwidth", max 220);
+    - PixelBandwidth 300 Hz/pixel at 3T (warns on "Readout Bandwidth",
+      ~220 recommended);
     - first echo 6.0 ms (warns on "Short First Echo": <= 10 ms required,
       <= 5 ms preferred).
-  Every other QSM check passes.
+  It also differs from the schema's bridge-protocol reference values (TR,
+  bandwidth, echo times), which give warnings only. Every other QSM check passes.
 
 Only a few slices of each volume are written so the bundle stays small; the
 slice count does not affect any check.
