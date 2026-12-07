@@ -8,7 +8,7 @@
     "EchoTime"
   ],
   "requiredSystemFields": [],
-  "implementation": "# Validate magnitude/phase pairs per echo\nfor echo_time, group in value.groupby(\"EchoTime\"):\n    image_types = group[\"ImageType\"]\n\n    # ImageType is list-valued; check components, not the string repr\n    has_magnitude = any(\"M\" in as_list(it) for it in image_types)\n    has_phase = any(\"P\" in as_list(it) for it in image_types)\n\n    if not has_magnitude:\n        raise ValidationError(f\"Echo time {echo_time} ms is missing magnitude image.\")\n\n    if not has_phase:\n        raise ValidationError(f\"Echo time {echo_time} ms is missing phase image.\")\n",
+  "implementation": "# Each echo needs magnitude and phase images, or real and imaginary images\n# (GE often exports real/imaginary). ImageType is list-valued; match whole\n# components, not substrings.\nMAGNITUDE, PHASE = {\"M\", \"MAGNITUDE\"}, {\"P\", \"PHASE\"}\nREAL, IMAGINARY = {\"R\", \"REAL\"}, {\"I\", \"IMAGINARY\"}\nfor echo_time, group in value.groupby(\"EchoTime\"):\n    parts = set()\n    for it in group[\"ImageType\"]:\n        parts.update(as_list(it))\n\n    if parts & REAL and parts & IMAGINARY:\n        continue\n\n    if not parts & MAGNITUDE:\n        raise ValidationError(f\"Echo time {echo_time} ms is missing a magnitude image (or a real/imaginary pair).\")\n\n    if not parts & PHASE:\n        raise ValidationError(f\"Echo time {echo_time} ms is missing a phase image (or a real/imaginary pair).\")\n",
   "testCases": [
     {
       "id": "test_mag_phase_pass",
@@ -105,6 +105,98 @@
           19.7
         ]
       }
+    },
+    {
+      "id": "real_imag_pass",
+      "name": "Real/imaginary pairs pass",
+      "data": {
+        "ImageType": [
+          [
+            "ORIGINAL",
+            "PRIMARY",
+            "OTHER",
+            "REAL"
+          ],
+          [
+            "ORIGINAL",
+            "PRIMARY",
+            "OTHER",
+            "IMAGINARY"
+          ],
+          [
+            "ORIGINAL",
+            "PRIMARY",
+            "OTHER",
+            "REAL"
+          ],
+          [
+            "ORIGINAL",
+            "PRIMARY",
+            "OTHER",
+            "IMAGINARY"
+          ]
+        ],
+        "EchoTime": [
+          5,
+          5,
+          10,
+          10
+        ]
+      },
+      "expectedResult": "pass",
+      "description": ""
+    },
+    {
+      "id": "long_tokens_pass",
+      "name": "MAGNITUDE/PHASE tokens pass",
+      "data": {
+        "ImageType": [
+          [
+            "ORIGINAL",
+            "PRIMARY",
+            "M_FFE",
+            "MAGNITUDE"
+          ],
+          [
+            "ORIGINAL",
+            "PRIMARY",
+            "PHASE MAP",
+            "PHASE"
+          ]
+        ],
+        "EchoTime": [
+          5,
+          5
+        ]
+      },
+      "expectedResult": "pass",
+      "description": ""
+    },
+    {
+      "id": "real_only_fail",
+      "name": "Real without imaginary fails",
+      "data": {
+        "ImageType": [
+          [
+            "ORIGINAL",
+            "PRIMARY",
+            "OTHER",
+            "REAL"
+          ],
+          [
+            "ORIGINAL",
+            "PRIMARY",
+            "OTHER",
+            "REAL"
+          ]
+        ],
+        "EchoTime": [
+          5,
+          10
+        ]
+      },
+      "expectedResult": "fail",
+      "description": ""
     }
   ]
 }

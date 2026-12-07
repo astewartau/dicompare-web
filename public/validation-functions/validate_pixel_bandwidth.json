@@ -1,14 +1,14 @@
 {
   "id": "validate_pixel_bandwidth",
-  "name": "Maximum Readout Bandwidth",
-  "description": "Validates that PixelBandwidth does not exceed a configurable maximum, optionally only at a specific field strength (other field strengths pass silently).",
+  "name": "Readout Bandwidth",
+  "description": "Warns when PixelBandwidth exceeds a recommended value and optionally fails above a maximum, optionally only at a specific field strength (other field strengths pass silently).",
   "category": "Acquisition",
   "fields": [
     "PixelBandwidth",
     "MagneticFieldStrength"
   ],
   "requiredSystemFields": [],
-  "implementation": "pixel_bandwidth = value[\"PixelBandwidth\"].iloc[0]\nfield_strength = value[\"MagneticFieldStrength\"].iloc[0]\nmax_bw = params.get(\"max_bandwidth_hz_px\")\nref_field = params.get(\"reference_field_t\")\nif ref_field is not None and field_strength != ref_field:\n    if params.get(\"warn_at_other_field\"):\n        raise ValidationWarning(f\"PixelBandwidth recommendations are not available at {field_strength}T (defined at {ref_field:g}T).\")\nelif max_bw is not None and pixel_bandwidth > max_bw:\n    at_field = f\" at {ref_field:g}T\" if ref_field is not None else \"\"\n    raise ValidationError(f\"PixelBandwidth should be <= {max_bw:g} Hz/pixel{at_field}. Found {pixel_bandwidth} Hz/pixel.\")\n",
+  "implementation": "pixel_bandwidth = value[\"PixelBandwidth\"].iloc[0]\nfield_strength = value[\"MagneticFieldStrength\"].iloc[0]\nrec_bw = params.get(\"recommended_bandwidth_hz_px\")\nmax_bw = params.get(\"max_bandwidth_hz_px\")\nref_field = params.get(\"reference_field_t\")\nat_field = f\" at {ref_field:g}T\" if ref_field is not None else \"\"\nif ref_field is not None and field_strength != ref_field:\n    if params.get(\"warn_at_other_field\"):\n        raise ValidationWarning(f\"PixelBandwidth recommendations are not available at {field_strength}T (defined at {ref_field:g}T).\")\nelif max_bw is not None and pixel_bandwidth > max_bw:\n    raise ValidationError(f\"PixelBandwidth must be <= {max_bw:g} Hz/pixel{at_field}. Found {pixel_bandwidth} Hz/pixel.\")\nelif rec_bw is not None and pixel_bandwidth > rec_bw:\n    raise ValidationWarning(f\"PixelBandwidth above the recommended {rec_bw:g} Hz/pixel{at_field}. Found {pixel_bandwidth} Hz/pixel.\")\n",
   "testCases": [
     {
       "id": "low_pass",
@@ -24,9 +24,9 @@
       }
     },
     {
-      "id": "high_fail",
-      "name": "400 Hz/px at 3T fails default 220",
-      "expectedResult": "fail",
+      "id": "high_warn",
+      "name": "400 Hz/px at 3T warns above default 220",
+      "expectedResult": "warning",
       "data": {
         "PixelBandwidth": [
           400
@@ -85,13 +85,22 @@
   ],
   "parameterDefinitions": [
     {
-      "name": "max_bandwidth_hz_px",
-      "label": "Maximum bandwidth",
+      "name": "recommended_bandwidth_hz_px",
+      "label": "Recommended bandwidth",
       "type": "number",
       "default": 220,
       "min": 0,
       "unit": "Hz/px",
-      "description": "Fail if PixelBandwidth exceeds this"
+      "description": "Warn if PixelBandwidth exceeds this"
+    },
+    {
+      "name": "max_bandwidth_hz_px",
+      "label": "Maximum bandwidth",
+      "type": "number",
+      "default": null,
+      "min": 0,
+      "unit": "Hz/px",
+      "description": "Fail if PixelBandwidth exceeds this (optional)"
     },
     {
       "name": "reference_field_t",
