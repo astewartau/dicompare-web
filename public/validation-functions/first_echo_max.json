@@ -7,7 +7,7 @@
     "EchoTime"
   ],
   "requiredSystemFields": [],
-  "implementation": "te1 = value[\"EchoTime\"].dropna().min()\nmax_te = params.get(\"max_first_te\")\nif max_te is not None and te1 > max_te:\n    raise ValidationError(f\"First TE too long ({te1} ms); must be <= {max_te} ms.\")\npref = params.get(\"preferred_first_te\")\nif pref is not None and te1 > pref:\n    raise ValidationWarning(f\"First TE could be shorter ({te1} ms); <= {pref} ms preferred.\")\n",
+  "implementation": "# Allow for TEs stored with rounding (e.g. 5.001 ms for 5 ms).\nTOL = 0.01\nte1 = value[\"EchoTime\"].dropna().min()\nmax_te = params.get(\"max_first_te\")\nif max_te is not None and te1 > max_te + TOL:\n    raise ValidationError(f\"First TE too long ({te1} ms); must be <= {max_te} ms.\")\npref = params.get(\"preferred_first_te\")\nif pref is not None and te1 > pref + TOL:\n    raise ValidationWarning(f\"First TE could be shorter ({te1} ms); <= {pref} ms preferred.\")\n",
   "testCases": [
     {
       "id": "short_pass",
@@ -59,6 +59,18 @@
       "params": {
         "preferred_first_te": 5
       }
+    },
+    {
+      "id": "rounded_te_pass",
+      "name": "TE stored as 5.001 ms meets 5 ms preferred",
+      "data": {
+        "EchoTime": [
+          5.001,
+          11.001
+        ]
+      },
+      "expectedResult": "pass",
+      "description": ""
     }
   ],
   "parameterDefinitions": [
