@@ -178,7 +178,7 @@ If you don't define these, sensible defaults are used.
 Tools using dicompare embed:
 
 - [SeedSeg](https://seedseg.neurodesk.org) — Prostate fiducial marker segmentation (validates against SeedSeg T1w protocol)
-- [qsmbly](https://qsmbly.neurodesk.org) — Quantitative susceptibility mapping (validates against QSM consensus guidelines)
+- [qsmbly](https://astewartau.github.io/qsmbly/) — Quantitative susceptibility mapping (validates against QSM consensus guidelines)
 
 ---
 
