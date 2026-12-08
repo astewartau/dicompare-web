@@ -20,6 +20,20 @@ export interface ParsedFiles {
 
 const BATCH_FILES = 48;
 
+/** The acquisition table from analyzeRecords: 0 = JSON, 1 = error, 2 = Python must do it. */
+export interface Analysis {
+  status: number;
+  text: string;
+}
+
+/** `pd.Timestamp.now().isoformat()`: local time, microseconds unless zero. */
+export function pythonTimestamp(d: Date = new Date()): string {
+  const p = (n: number, w = 2) => String(n).padStart(w, '0');
+  const base = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+  const ms = d.getMilliseconds();
+  return ms ? `${base}.${p(ms * 1000, 6)}` : base;
+}
+
 class DicomParsePool {
   private workers: Worker[] = [];
   private ready: Promise<void> | null = null;
@@ -52,6 +66,28 @@ class DicomParsePool {
       throw err;
     });
     return this.ready;
+  }
+
+  /**
+   * Build the acquisition table from parse results (recordsJson as parse()
+   * returns it) in one of the workers.
+   */
+  async analyze(recordsJson: string): Promise<Analysis> {
+    await this.start();
+    const w = this.workers[0];
+    const id = -1 - Math.floor(Math.random() * 1e9);
+    return new Promise<Analysis>((resolve, reject) => {
+      const onMsg = (e: MessageEvent<ParseResponse>) => {
+        const msg = e.data;
+        if ((msg.type === 'analyzed' || msg.type === 'error') && msg.id === id) {
+          w.removeEventListener('message', onMsg);
+          if (msg.type === 'error') reject(new Error(msg.message));
+          else resolve({ status: msg.status, text: msg.text });
+        }
+      };
+      w.addEventListener('message', onMsg);
+      w.postMessage({ type: 'analyze', id, recordsJson, timestamp: pythonTimestamp() } satisfies ParseRequest);
+    });
   }
 
   /** Stop the workers (they are started again on the next parse). */

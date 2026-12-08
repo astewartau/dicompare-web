@@ -1,6 +1,76 @@
 /* @ts-self-types="./dicompare.d.ts" */
 
 /**
+ * The result of [`analyze_records`]: `status` 0 with the acquisitions JSON
+ * in `text`, 1 with the error message, 2 with why Python must do it.
+ */
+export class Analysis {
+    static __wrap(ptr) {
+        const obj = Object.create(Analysis.prototype);
+        obj.__wbg_ptr = ptr;
+        AnalysisFinalization.register(obj, obj.__wbg_ptr, obj);
+        return obj;
+    }
+    __destroy_into_raw() {
+        const ptr = this.__wbg_ptr;
+        this.__wbg_ptr = 0;
+        AnalysisFinalization.unregister(this);
+        return ptr;
+    }
+    free() {
+        const ptr = this.__destroy_into_raw();
+        wasm.__wbg_analysis_free(ptr, 0);
+    }
+    /**
+     * @returns {number}
+     */
+    get status() {
+        const ret = wasm.analysis_status(this.__wbg_ptr);
+        return ret;
+    }
+    /**
+     * @returns {string}
+     */
+    get text() {
+        let deferred1_0;
+        let deferred1_1;
+        try {
+            const ret = wasm.analysis_text(this.__wbg_ptr);
+            deferred1_0 = ret[0];
+            deferred1_1 = ret[1];
+            return getStringFromWasm0(ret[0], ret[1]);
+        } finally {
+            wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+        }
+    }
+}
+if (Symbol.dispose) Analysis.prototype[Symbol.dispose] = Analysis.prototype.free;
+
+/**
+ * The acquisition table (what `analyze_dicom_files_for_ui` returns, as
+ * JSON) from the records JSON `[[name, status, payload], ...]` that the
+ * parse workers produce, files in load order.
+ * @param {string} records_json
+ * @param {string} timestamp
+ * @returns {Analysis}
+ */
+export function analyzeRecords(records_json, timestamp) {
+    let ptr0, len0, ptr1, len1;
+    try {
+        ptr0 = passStringToWasm0(records_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len0 = WASM_VECTOR_LEN;
+        ptr1 = passStringToWasm0(timestamp, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        len1 = WASM_VECTOR_LEN;
+    } catch (e) {
+        if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+        if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+        throw e;
+    }
+    const ret = wasm.analyzeRecords(ptr0, len0, ptr1, len1);
+    return Analysis.__wrap(ret);
+}
+
+/**
  * Bytes to read first from a file of this size.
  * @param {number} file_size
  * @returns {number}
@@ -71,6 +141,9 @@ export function version() {
 function __wbg_get_imports() {
     const import0 = {
         __proto__: null,
+        __wbg___wbindgen_throw_4c88d8bf264fd984: function(arg0, arg1) {
+            throw new Error(getStringFromWasm0(arg0, arg1));
+        },
         __wbindgen_init_externref_table: function() {
             const table = wasm.__wbindgen_externrefs;
             table.set(0, undefined);
@@ -85,6 +158,10 @@ function __wbg_get_imports() {
         "./dicompare_bg.js": import0,
     };
 }
+
+const AnalysisFinalization = (typeof FinalizationRegistry === 'undefined')
+    ? { register: () => {}, unregister: () => {} }
+    : new FinalizationRegistry(ptr => wasm.__wbg_analysis_free(ptr, 1));
 
 function getStringFromWasm0(ptr, len) {
     ptr = ptr >>> 0;

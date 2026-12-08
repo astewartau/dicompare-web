@@ -9,7 +9,7 @@ import { Acquisition as UIAcquisition, DicomField } from '../types';
 import { FileObject } from '../utils/fileUploadUtils';
 import { fieldToSchemaField, seriesFieldToSchemaField } from '../utils/schemaFieldConverters';
 import { getEffectiveParams, getParameterDefinitions } from '../utils/validationParams';
-import { dicomParsePool } from './dicomParsePool';
+import { dicomParsePool, ParsedFiles } from './dicomParsePool';
 import type { ParseFile } from '../workers/dicomParse.worker';
 
 /** A DICOM file to analyze: read lazily from a File/Blob, or bytes in memory. */
@@ -229,6 +229,14 @@ class DicompareWorkerAPI {
     files: FileObject[],
     onProgress?: (progress: { currentFile: number; totalFiles: number; currentOperation: string; percentage: number }) => void
   ): Promise<UIAcquisition[]> {
+    return this.analyzeDicomFilesForUI(files.map(f => ({ name: f.name, bytes: f.content })), onProgress);
+  }
+
+  /** analyzeFilesForUI in Python only (whole files sent to Pyodide). */
+  private async analyzeFilesInPython(
+    files: FileObject[],
+    onProgress?: (progress: { currentFile: number; totalFiles: number; currentOperation: string; percentage: number }) => void
+  ): Promise<UIAcquisition[]> {
     // If not initialized, show init progress (0-30% of total)
     const needsInit = !this.initialized;
 
@@ -278,17 +286,19 @@ class DicompareWorkerAPI {
 
   /**
    * Analyze DICOM files and return UI-ready acquisitions, reading only file
-   * headers: several WASM workers parse the start of each file while Python
-   * loads, then the parsed rows (not the file contents) go to Python for
-   * grouping. Same result as analyzeFilesForUI; falls back to it if the WASM
-   * reader cannot start or the loaded dicompare predates it.
+   * headers: several WASM workers parse the start of each file, then the same
+   * WASM code groups the rows into the acquisition table, so no Python is
+   * needed to show acquisitions. Python (for validation) starts loading in
+   * the background. Sessions the Rust code does not cover (a file only the
+   * Python reader reads, or grouping cases it does not reproduce) go to
+   * Python as before. Same result as analyze_dicom_files_for_ui.
    */
   async analyzeDicomFilesForUI(
     files: DicomInput[],
     onProgress?: (progress: { currentFile: number; totalFiles: number; currentOperation: string; percentage: number }) => void
   ): Promise<UIAcquisition[]> {
     const total = files.length;
-    // Start Python now so it loads while the headers are read.
+    // Python is needed later for validation; load it in the background.
     const init = this.ensureInitialized();
     init.catch(() => {});
 
@@ -298,20 +308,33 @@ class DicompareWorkerAPI {
         content: f.bytes ?? new Uint8Array(await f.file!.arrayBuffer()),
       })));
 
-    let parsed;
+    let parsed: ParsedFiles;
     try {
       parsed = await dicomParsePool.parse(files, (done) => {
         onProgress?.({
           currentFile: done,
           totalFiles: total,
           currentOperation: `Reading DICOM headers (${done}/${total})...`,
-          percentage: Math.round((done / Math.max(1, total)) * 50),
+          percentage: Math.round((done / Math.max(1, total)) * 90),
         });
       });
     } catch (err) {
       console.warn('[DicompareWorkerAPI] WASM header reader unavailable, reading whole files:', err);
       await init;
-      return this.analyzeFilesForUI(await readWhole(), onProgress);
+      return this.analyzeFilesInPython(await readWhole(), onProgress);
+    }
+
+    if (parsed.fallbackNames.length === 0) {
+      onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Organizing acquisitions...', percentage: 90 });
+      const result = await dicomParsePool.analyze(parsed.recordsJson);
+      if (result.status === 0) {
+        onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Done', percentage: 100 });
+        return JSON.parse(result.text) as UIAcquisition[];
+      }
+      if (result.status === 1) {
+        throw new Error(result.text);
+      }
+      console.info('[DicompareWorkerAPI] Grouping this session in Python:', result.text);
     }
 
     if (!this.initialized) {
@@ -320,7 +343,7 @@ class DicompareWorkerAPI {
     await init;
     if (!this.supportsRecords) {
       console.warn('[DicompareWorkerAPI] This dicompare version cannot take parsed headers; reading whole files');
-      return this.analyzeFilesForUI(await readWhole(), onProgress);
+      return this.analyzeFilesInPython(await readWhole(), onProgress);
     }
 
     const progressHandler = onProgress
@@ -351,6 +374,18 @@ class DicompareWorkerAPI {
     totalBatches: number,
     onProgress?: (progress: ProgressPayload) => void
   ): Promise<UIAcquisition[]> {
+    // Headers and grouping in WASM (as analyzeDicomFilesForUI), else Python.
+    try {
+      const parsed = await dicomParsePool.parse(files.map(f => ({ name: f.name, bytes: f.content })));
+      if (parsed.fallbackNames.length === 0) {
+        const result = await dicomParsePool.analyze(parsed.recordsJson);
+        if (result.status === 0) return JSON.parse(result.text) as UIAcquisition[];
+        if (result.status === 1) throw new Error(result.text);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Error analyzing DICOM files')) throw err;
+      console.warn('[DicompareWorkerAPI] WASM analysis unavailable, using Python:', err);
+    }
     await this.ensureInitialized();
 
     console.log(`[DicompareWorkerAPI] Analyzing batch ${batchIndex + 1}/${totalBatches} (${files.length} files)...`);

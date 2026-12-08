@@ -7,11 +7,14 @@
  * the file; they go to the Pyodide worker instead of the file contents.
  * Files the Rust reader hands back (rare: unusual encodings and the like) are
  * read whole and returned for Python to parse.
+ *
+ * It also builds the acquisition table from all files' rows ('analyze'), with
+ * the same Rust code, so acquisitions show without Python.
  */
 
 /// <reference lib="webworker" />
 
-import init, { loadOne, firstReadSize, nextReadSize } from '../wasm/dicompare/dicompare';
+import init, { loadOne, firstReadSize, nextReadSize, analyzeRecords } from '../wasm/dicompare/dicompare';
 
 export interface ParseFile {
   name: string;
@@ -21,10 +24,12 @@ export interface ParseFile {
 
 export type ParseRequest =
   | { type: 'parse'; id: number; files: ParseFile[] }
+  | { type: 'analyze'; id: number; recordsJson: string; timestamp: string }
   | { type: 'init' };
 
 export type ParseResponse =
   | { type: 'ready' }
+  | { type: 'analyzed'; id: number; status: number; text: string }
   | { type: 'result'; id: number; results: string[]; fallback: { index: number; buffer: ArrayBuffer }[] }
   | { type: 'error'; id?: number; message: string };
 
@@ -75,6 +80,13 @@ self.onmessage = async (event: MessageEvent<ParseRequest>) => {
       (self as unknown as Worker).postMessage({ type: 'ready' } satisfies ParseResponse);
       return;
     }
+    if (msg.type === 'analyze') {
+      const result = analyzeRecords(msg.recordsJson, msg.timestamp);
+      const out = { type: 'analyzed', id: msg.id, status: result.status, text: result.text } satisfies ParseResponse;
+      result.free();
+      (self as unknown as Worker).postMessage(out);
+      return;
+    }
     const results: string[] = [];
     const fallback: { index: number; buffer: ArrayBuffer }[] = [];
     for (let i = 0; i < msg.files.length; i++) {
@@ -95,7 +107,7 @@ self.onmessage = async (event: MessageEvent<ParseRequest>) => {
   } catch (err) {
     (self as unknown as Worker).postMessage({
       type: 'error',
-      id: msg.type === 'parse' ? msg.id : undefined,
+      id: msg.type === 'init' ? undefined : msg.id,
       message: err instanceof Error ? err.message : String(err),
     } satisfies ParseResponse);
   }
