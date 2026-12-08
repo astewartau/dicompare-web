@@ -1,0 +1,16 @@
+{
+  "name": "dicompare-wasm",
+  "type": "module",
+  "version": "0.0.0",
+  "license": "MIT",
+  "files": [
+    "dicompare_bg.wasm",
+    "dicompare.js",
+    "dicompare.d.ts"
+  ],
+  "main": "dicompare.js",
+  "types": "dicompare.d.ts",
+  "sideEffects": [
+    "./snippets/*"
+  ]
+}

@@ -9,6 +9,11 @@ import { Acquisition as UIAcquisition, DicomField } from '../types';
 import { FileObject } from '../utils/fileUploadUtils';
 import { fieldToSchemaField, seriesFieldToSchemaField } from '../utils/schemaFieldConverters';
 import { getEffectiveParams, getParameterDefinitions } from '../utils/validationParams';
+import { dicomParsePool } from './dicomParsePool';
+import type { ParseFile } from '../workers/dicomParse.worker';
+
+/** A DICOM file to analyze: read lazily from a File/Blob, or bytes in memory. */
+export type DicomInput = ParseFile;
 
 // Reject a request if the worker goes completely silent this long — no
 // progress, no completion. This is an *inactivity* window, not a wall-clock
@@ -25,6 +30,8 @@ class DicompareWorkerAPI {
   private requestId = 0;
   private initializationPromise: Promise<void> | null = null;
   private initialized = false;
+  /** Whether the loaded dicompare accepts rows from the WASM reader. */
+  private supportsRecords = false;
 
   constructor() {
     this.createWorker();
@@ -178,10 +185,12 @@ class DicompareWorkerAPI {
     if (!this.initializationPromise) {
       // Clear the cached promise on failure (crash/timeout) so a later call can
       // retry init instead of forever awaiting the same rejected promise.
-      this.initializationPromise = this.sendRequest<void>(
+      this.initializationPromise = this.sendRequest<{ supportsRecords?: boolean }>(
         { type: 'initialize' },
         onProgress
-      ).catch((err) => {
+      ).then((versions) => {
+        this.supportsRecords = !!versions?.supportsRecords;
+      }).catch((err) => {
         this.initializationPromise = null;
         throw err;
       });
@@ -264,6 +273,71 @@ class DicompareWorkerAPI {
       { type: 'analyzeFiles', payload: { fileNames, fileContents } },
       progressHandler,
       fileContents // Transfer ownership for zero-copy
+    );
+  }
+
+  /**
+   * Analyze DICOM files and return UI-ready acquisitions, reading only file
+   * headers: several WASM workers parse the start of each file while Python
+   * loads, then the parsed rows (not the file contents) go to Python for
+   * grouping. Same result as analyzeFilesForUI; falls back to it if the WASM
+   * reader cannot start or the loaded dicompare predates it.
+   */
+  async analyzeDicomFilesForUI(
+    files: DicomInput[],
+    onProgress?: (progress: { currentFile: number; totalFiles: number; currentOperation: string; percentage: number }) => void
+  ): Promise<UIAcquisition[]> {
+    const total = files.length;
+    // Start Python now so it loads while the headers are read.
+    const init = this.ensureInitialized();
+    init.catch(() => {});
+
+    const readWhole = async (): Promise<FileObject[]> =>
+      Promise.all(files.map(async f => ({
+        name: f.name,
+        content: f.bytes ?? new Uint8Array(await f.file!.arrayBuffer()),
+      })));
+
+    let parsed;
+    try {
+      parsed = await dicomParsePool.parse(files, (done) => {
+        onProgress?.({
+          currentFile: done,
+          totalFiles: total,
+          currentOperation: `Reading DICOM headers (${done}/${total})...`,
+          percentage: Math.round((done / Math.max(1, total)) * 50),
+        });
+      });
+    } catch (err) {
+      console.warn('[DicompareWorkerAPI] WASM header reader unavailable, reading whole files:', err);
+      await init;
+      return this.analyzeFilesForUI(await readWhole(), onProgress);
+    }
+
+    if (!this.initialized) {
+      onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Loading Python...', percentage: 50 });
+    }
+    await init;
+    if (!this.supportsRecords) {
+      console.warn('[DicompareWorkerAPI] This dicompare version cannot take parsed headers; reading whole files');
+      return this.analyzeFilesForUI(await readWhole(), onProgress);
+    }
+
+    const progressHandler = onProgress
+      ? (p: ProgressPayload) => {
+          onProgress({
+            currentFile: p.totalProcessed || total,
+            totalFiles: p.totalFiles || total,
+            currentOperation: p.currentOperation || 'Processing...',
+            percentage: Math.round(50 + (p.percentage || 0) * 0.5),
+          });
+        }
+      : undefined;
+
+    return this.sendRequest<UIAcquisition[]>(
+      { type: 'analyzeRecords', payload: parsed },
+      progressHandler,
+      parsed.fallbackContents
     );
   }
 

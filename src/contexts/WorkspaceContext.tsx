@@ -6,7 +6,7 @@ import { dicompareWorkerAPI as dicompareAPI } from '../services/DicompareWorkerA
 import { generateDicomsFromAcquisition } from '../utils/testDataGeneration';
 import { convertSchemaToAcquisition } from '../utils/schemaToAcquisition';
 import { createEmptyAcquisition } from '../utils/workspaceHelpers';
-import { processUploadedFiles } from '../utils/fileUploadUtils';
+import { collectDicomInputs } from '../utils/fileUploadUtils';
 import { getGradientFileType, computeGradientBindings } from '../hooks/useFileProcessing';
 import { dicomFileCache } from '../utils/dicomFileCache';
 
@@ -999,8 +999,8 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
       const fileList = new DataTransfer();
       dicomFiles.forEach(file => fileList.items.add(file));
 
-      const fileObjects = await processUploadedFiles(fileList.files, {});
-      const result = await dicompareAPI.analyzeFilesForUI(fileObjects, () => {});
+      const inputs = await collectDicomInputs(fileList.files);
+      const result = await dicompareAPI.analyzeDicomFilesForUI(inputs, () => {});
 
       if (result && result.length > 0) {
         setItems(prev => prev.map(item =>

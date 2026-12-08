@@ -1,0 +1,102 @@
+/**
+ * DICOM header parse worker.
+ *
+ * Reads only the start of each file (File.slice, growing until the whole
+ * header is in) and parses it with dicompare's Rust reader compiled to WASM.
+ * The rows it returns are exactly what dicompare's Python loader builds for
+ * the file; they go to the Pyodide worker instead of the file contents.
+ * Files the Rust reader hands back (rare: unusual encodings and the like) are
+ * read whole and returned for Python to parse.
+ */
+
+/// <reference lib="webworker" />
+
+import init, { loadOne, firstReadSize, nextReadSize } from '../wasm/dicompare/dicompare';
+
+export interface ParseFile {
+  name: string;
+  file?: Blob;
+  bytes?: Uint8Array;
+}
+
+export type ParseRequest =
+  | { type: 'parse'; id: number; files: ParseFile[] }
+  | { type: 'init' };
+
+export type ParseResponse =
+  | { type: 'ready' }
+  | { type: 'result'; id: number; results: string[]; fallback: { index: number; buffer: ArrayBuffer }[] }
+  | { type: 'error'; id?: number; message: string };
+
+let ready: Promise<unknown> | null = null;
+
+function ensureInit(): Promise<unknown> {
+  if (!ready) ready = init();
+  return ready;
+}
+
+async function parseOne(f: ParseFile): Promise<{ result: string; whole?: ArrayBuffer }> {
+  if (f.bytes) {
+    const result = loadOne(f.name, f.bytes, f.bytes.length);
+    if (result.startsWith('[2,')) {
+      return { result, whole: f.bytes.slice().buffer };
+    }
+    return { result };
+  }
+  const blob = f.file!;
+  const size = blob.size;
+  let have = firstReadSize(size);
+  let head = new Uint8Array(await blob.slice(0, have).arrayBuffer());
+  for (;;) {
+    const result = loadOne(f.name, head, size);
+    if (result.startsWith('[3,')) {
+      const need = Number(result.slice(3, -1));
+      const next = nextReadSize(head.length, need, size);
+      if (next <= head.length) {
+        // Cannot grow: the file is shorter than the header claims.
+        return { result: '[2,"truncated header"]', whole: await blob.arrayBuffer() };
+      }
+      have = next;
+      head = new Uint8Array(await blob.slice(0, have).arrayBuffer());
+      continue;
+    }
+    if (result.startsWith('[2,')) {
+      return { result, whole: head.length >= size ? head.buffer as ArrayBuffer : await blob.arrayBuffer() };
+    }
+    return { result };
+  }
+}
+
+self.onmessage = async (event: MessageEvent<ParseRequest>) => {
+  const msg = event.data;
+  try {
+    await ensureInit();
+    if (msg.type === 'init') {
+      (self as unknown as Worker).postMessage({ type: 'ready' } satisfies ParseResponse);
+      return;
+    }
+    const results: string[] = [];
+    const fallback: { index: number; buffer: ArrayBuffer }[] = [];
+    for (let i = 0; i < msg.files.length; i++) {
+      let out: { result: string; whole?: ArrayBuffer };
+      try {
+        out = await parseOne(msg.files[i]);
+      } catch (err) {
+        // Unreadable file (e.g. removed while reading): Python skips such files too.
+        out = { result: JSON.stringify([1, `could not read file: ${err instanceof Error ? err.message : String(err)}`]) };
+      }
+      results.push(out.result);
+      if (out.whole) fallback.push({ index: i, buffer: out.whole });
+    }
+    (self as unknown as Worker).postMessage(
+      { type: 'result', id: msg.id, results, fallback } satisfies ParseResponse,
+      fallback.map(f => f.buffer)
+    );
+  } catch (err) {
+    (self as unknown as Worker).postMessage({
+      type: 'error',
+      id: msg.type === 'parse' ? msg.id : undefined,
+      message: err instanceof Error ? err.message : String(err),
+    } satisfies ParseResponse);
+  }
+};

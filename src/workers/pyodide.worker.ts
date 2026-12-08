@@ -90,7 +90,7 @@ function sendProgress(id: string, progress: ProgressPayload): void {
 // Initialization
 // ============================================================================
 
-async function initializePyodide(requestId?: string): Promise<{ pyodideVersion: string; dicompareVersion: string }> {
+async function initializePyodide(requestId?: string): Promise<{ pyodideVersion: string; dicompareVersion: string; supportsRecords: boolean }> {
   console.log('[Worker] Initializing Pyodide...');
   const startTime = Date.now();
   const inElectronProd = isElectronProduction();
@@ -218,9 +218,11 @@ print("[Worker] dicompare modules imported successfully")
 import json
 import sys
 import dicompare
+import dicompare.io.dicom
 json.dumps({
     'pyodide': '.'.join(map(str, sys.version_info[:3])),
-    'dicompare': getattr(dicompare, '__version__', '${DICOMPARE_VERSION}')
+    'dicompare': getattr(dicompare, '__version__', '${DICOMPARE_VERSION}'),
+    'records': hasattr(dicompare.io.dicom, 'preparsed_dicom_files'),
 })
   `);
 
@@ -228,7 +230,7 @@ json.dumps({
   console.log(`[Worker] Ready - Python ${versions.pyodide}, dicompare ${versions.dicompare}`);
 
   reportProgress('Ready', 100);
-  return { pyodideVersion: versions.pyodide, dicompareVersion: versions.dicompare };
+  return { pyodideVersion: versions.pyodide, dicompareVersion: versions.dicompare, supportsRecords: !!versions.records };
 }
 
 // ============================================================================
@@ -286,6 +288,56 @@ acquisitions = await analyze_dicom_files_for_ui(dicom_bytes, progress_callback)
 json.dumps(acquisitions, default=str)
   `);
 
+  sendSuccess(id, JSON.parse(result as string));
+}
+
+/**
+ * Analyze files whose headers were already read by the WASM parse workers:
+ * the rows go to dicompare's loader in place of the file contents (only files
+ * the Rust reader handed back come as bytes), so the analysis is the same as
+ * for analyzeFiles.
+ */
+async function handleAnalyzeRecords(
+  id: string,
+  payload: { recordsJson: string; fallbackNames: string[]; fallbackContents: ArrayBuffer[] }
+): Promise<void> {
+  if (!pyodide) throw new Error('Pyodide not initialized');
+
+  const { recordsJson, fallbackNames, fallbackContents } = payload;
+
+  pyodide.globals.set('progress_callback', (progress: any) => {
+    const p = progress.toJs ? progress.toJs() : progress;
+    sendProgress(id, {
+      percentage: p.percentage || 0,
+      currentOperation: p.currentOperation || 'Processing...',
+      totalFiles: p.totalFiles || 0,
+      totalProcessed: p.totalProcessed || 0
+    });
+  });
+  pyodide.globals.set('dicom_records_json', recordsJson);
+  pyodide.globals.set('dicom_fallback_names', fallbackNames);
+  pyodide.globals.set('dicom_fallback_contents', fallbackContents.map(buf => new Uint8Array(buf)));
+
+  const result = await pyodide.runPythonAsync(`
+import json
+from dicompare.interface import analyze_dicom_files_for_ui
+from dicompare.io.dicom import preparsed_dicom_files
+
+fallback = {}
+for i, name in enumerate(list(dicom_fallback_names)):
+    content = dicom_fallback_contents[i]
+    fallback[name] = bytes(content.to_py()) if hasattr(content, 'to_py') else bytes(content)
+
+files = preparsed_dicom_files(dicom_records_json, fallback)
+del fallback
+acquisitions = await analyze_dicom_files_for_ui(files, progress_callback)
+del files
+json.dumps(acquisitions, default=str)
+  `);
+
+  pyodide.globals.delete('dicom_records_json');
+  pyodide.globals.delete('dicom_fallback_names');
+  pyodide.globals.delete('dicom_fallback_contents');
   sendSuccess(id, JSON.parse(result as string));
 }
 
@@ -669,6 +721,9 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
       }
       case 'analyzeFiles':
         await handleAnalyzeFiles(id, request.payload);
+        break;
+      case 'analyzeRecords':
+        await handleAnalyzeRecords(id, request.payload);
         break;
       case 'analyzeBatch':
         await handleAnalyzeBatch(id, request.payload);

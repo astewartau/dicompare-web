@@ -2,11 +2,12 @@ import { useState, useCallback } from 'react';
 import { Acquisition, DicomField } from '../types';
 import { ProcessingProgress } from '../contexts/WorkspaceContext';
 import { dicompareWorkerAPI as dicompareAPI } from '../services/DicompareWorkerAPI';
-import { processUploadedFiles, FileObject } from '../utils/fileUploadUtils';
+import { collectDicomInputs, FileObject } from '../utils/fileUploadUtils';
 import { filesToFileList } from '../utils/workspaceHelpers';
 import { FileHandleManager, ManagedFileHandle } from '../utils/fileHandleManager';
 import { readFileHandle } from '../utils/fileSystemAccessUtils';
 import { dicomFileCache } from '../utils/dicomFileCache';
+import { headerReaderAvailable } from '../services/dicomParsePool';
 
 // Batch config - based on Pyodide's buffer size limits (~2GB safe limit)
 const BATCH_SIZE_BYTES = 1 * 1024 * 1024 * 1024; // 1GB per batch - safe margin under Pyodide's ~2GB limit
@@ -259,20 +260,10 @@ export function useFileProcessing(): UseFileProcessingReturn {
 
       // Process DICOM files
       if (dicomFiles.length > 0) {
-        const fileObjects = await processUploadedFiles(
-          filesToFileList(dicomFiles),
-          {
-            onProgress: (fileProgress) => {
-              setProcessingProgress(prev => ({
-                ...prev!,
-                currentOperation: `Reading file ${fileProgress.current} of ${fileProgress.total}`,
-                percentage: (fileProgress.current / fileProgress.total) * 5
-              }));
-            }
-          }
-        );
+        // Only file headers are read (in WASM workers); see analyzeDicomFilesForUI.
+        const dicomInputs = await collectDicomInputs(filesToFileList(dicomFiles));
 
-        const result = await dicompareAPI.analyzeFilesForUI(fileObjects, (progress) => {
+        const result = await dicompareAPI.analyzeDicomFilesForUI(dicomInputs, (progress) => {
           setProcessingProgress({
             currentFile: progress.currentFile,
             totalFiles: progress.totalFiles,
@@ -338,6 +329,14 @@ export function useFileProcessing(): UseFileProcessingReturn {
         console.warn('Failed to cache File objects from handles:', error);
         dicomFileBatchId = undefined;
       }
+    }
+
+    // Read only the file headers (WASM workers), so no batching is needed
+    // whatever the total size. The batched whole-file path below is kept for
+    // when the header reader cannot be used.
+    if (await headerReaderAvailable()) {
+      const acquisitions = await processAllHeaders(handles, totalFiles);
+      return { acquisitions, dicomFileBatchId };
     }
 
     // Decide if we need batching (only based on size)
@@ -447,6 +446,41 @@ export function useFileProcessing(): UseFileProcessingReturn {
     }
 
     return results;
+  };
+
+  // Helper: analyze from file handles reading only headers (any dataset size)
+  const processAllHeaders = async (
+    handles: ManagedFileHandle[],
+    totalFiles: number
+  ): Promise<Acquisition[]> => {
+    setProcessingProgress({
+      currentFile: 0,
+      totalFiles,
+      currentOperation: 'Reading DICOM headers...',
+      percentage: 0
+    });
+    try {
+      const inputs = await Promise.all(
+        handles.map(async (h) => ({ name: h.path, file: await h.handle.getFile() }))
+      );
+      const result = await dicompareAPI.analyzeDicomFilesForUI(inputs, (progress) => {
+        setProcessingProgress({
+          currentFile: progress.currentFile,
+          totalFiles: progress.totalFiles,
+          currentOperation: progress.currentOperation,
+          percentage: progress.percentage
+        });
+      });
+      return result || [];
+    } catch (error) {
+      console.error('Failed to process files:', error);
+      setProcessingError(error instanceof Error ? error.message : 'Unknown error occurred');
+      return [];
+    } finally {
+      setIsProcessing(false);
+      setProcessingTarget(null);
+      setProcessingProgress(null);
+    }
   };
 
   // Helper: process all files at once (for small datasets)
