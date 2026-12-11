@@ -13,11 +13,17 @@
  * acquisitions against schemas ('session', 'validate', 'finish'): the first
  * worker keeps each loaded session's images (every field) for that. Python
  * (Pyodide) only runs the schema's rules, which 'validate' returns as jobs.
+ * 'core' answers field lookups and gradient files ('fieldInfo',
+ * 'searchFields', 'categorizeFields', 'loadGradientFile',
+ * 'attachGradientFiles') with the same Rust code dicompare's Python uses.
  */
 
 /// <reference lib="webworker" />
 
-import init, { loadOne, firstReadSize, nextReadSize, analyzeRecords, Session, validateRows, finishResults } from '../wasm/dicompare/dicompare';
+import init, {
+  loadOne, firstReadSize, nextReadSize, analyzeRecords, Session, validateRows, finishResults,
+  fieldInfo, searchFields, categorizeFields, loadGradientFile, attachGradientFiles,
+} from '../wasm/dicompare/dicompare';
 
 export interface ParseFile {
   name: string;
@@ -32,7 +38,27 @@ export type ParseRequest =
   | { type: 'dropSession'; id: number; key: string }
   | { type: 'validate'; id: number; key: string | null; acquisitionJson: string; schemaJson: string; index: number | null }
   | { type: 'finish'; id: number; resultsJson: string; outcomesJson: string }
+  | { type: 'core'; id: number; fn: CoreFunction; args: string[] }
   | { type: 'init' };
+
+/** Field lookups and gradient files in the Rust core; arguments are JSON text. */
+export type CoreFunction = 'fieldInfo' | 'searchFields' | 'categorizeFields' | 'loadGradientFile' | 'attachGradientFiles';
+
+function callCore(fn: CoreFunction, args: string[]): string {
+  const json = args.map((a) => JSON.parse(a));
+  switch (fn) {
+    case 'fieldInfo':
+      return fieldInfo(String(json[0]));
+    case 'searchFields':
+      return searchFields(String(json[0]), Number(json[1]));
+    case 'categorizeFields':
+      return categorizeFields(args[0], args[1]);
+    case 'loadGradientFile':
+      return loadGradientFile(args[0], json[1] === null || json[1] === undefined ? undefined : Number(json[1]));
+    case 'attachGradientFiles':
+      return attachGradientFiles(args[0], args[1]);
+  }
+}
 
 export type ParseResponse =
   | { type: 'ready' }
@@ -116,6 +142,11 @@ self.onmessage = async (event: MessageEvent<ParseRequest>) => {
       const text = session
         ? session.validate(msg.acquisitionJson, msg.schemaJson, index)
         : validateRows(msg.acquisitionJson, msg.schemaJson, index);
+      (self as unknown as Worker).postMessage({ type: 'done', id: msg.id, text } satisfies ParseResponse);
+      return;
+    }
+    if (msg.type === 'core') {
+      const text = callCore(msg.fn, msg.args);
       (self as unknown as Worker).postMessage({ type: 'done', id: msg.id, text } satisfies ParseResponse);
       return;
     }

@@ -164,6 +164,100 @@ export function analyzeRecords(records_json, timestamp) {
 }
 
 /**
+ * Binds gradient files (`[{name, content}]`) to the acquisitions they
+ * describe: `{"acquisitions", "bound", "unmatched"}`.
+ * @param {string} acquisitions_json
+ * @param {string} files_json
+ * @returns {string}
+ */
+export function attachGradientFiles(acquisitions_json, files_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(acquisitions_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(files_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.attachGradientFiles(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * The test-DICOM generator's field categories:
+ * `{"standardFields", "handledFields", "unhandledFields", "unhandledFieldWarnings"}`.
+ * @param {string} fields_json
+ * @param {string} test_data_json
+ * @returns {string}
+ */
+export function categorizeFields(fields_json, test_data_json) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        let ptr0, len0, ptr1, len1;
+        try {
+            ptr0 = passStringToWasm0(fields_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(test_data_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+            len1 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr1) { wasm.__wbindgen_free(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_free(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        const ret = wasm.categorizeFields(ptr0, len0, ptr1, len1);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
+ * `get_tag_info(fieldOrTag)` as JSON: `{"tag", "name", "type", "fieldType"}`.
+ * @param {string} field_or_tag
+ * @returns {string}
+ */
+export function fieldInfo(field_or_tag) {
+    let deferred2_0;
+    let deferred2_1;
+    try {
+        const ptr0 = passStringToWasm0(field_or_tag, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.fieldInfo(ptr0, len0);
+        deferred2_0 = ret[0];
+        deferred2_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred2_0, deferred2_1, 1);
+    }
+}
+
+/**
  * Result rows with the rule outcomes (from rules_host.run_jobs) filled in.
  * @param {string} results_json
  * @param {string} outcomes_json
@@ -210,6 +304,35 @@ export function firstReadSize(file_size) {
 }
 
 /**
+ * Diffusion descriptors from a gradient file (`{"dvs": text}` or
+ * `{"bvec": text, "bval": text}`) as derived fields: `{"fields": [...]}`.
+ * @param {string} files_json
+ * @param {number | null} [b_max]
+ * @returns {string}
+ */
+export function loadGradientFile(files_json, b_max) {
+    let deferred4_0;
+    let deferred4_1;
+    try {
+        const val2 = +(isLikeNone(b_max) ? 0 : b_max);
+        const ptr0 = passStringToWasm0(files_json, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.loadGradientFile(ptr0, len0, !isLikeNone(b_max), val2);
+        var ptr3 = ret[0];
+        var len3 = ret[1];
+        if (ret[3]) {
+            ptr3 = 0; len3 = 0;
+            throw takeFromExternrefTable0(ret[2]);
+        }
+        deferred4_0 = ptr3;
+        deferred4_1 = len3;
+        return getStringFromWasm0(ptr3, len3);
+    } finally {
+        wasm.__wbindgen_free(deferred4_0, deferred4_1, 1);
+    }
+}
+
+/**
  * @param {string} path
  * @param {Uint8Array | number[]} data
  * @param {number} file_size
@@ -250,6 +373,28 @@ export function loadOne(path, data, file_size) {
 export function nextReadSize(have, need, file_size) {
     const ret = wasm.nextReadSize(have, need, file_size);
     return ret;
+}
+
+/**
+ * `search_dicom_dictionary(query, limit)` as JSON.
+ * @param {string} query
+ * @param {number} limit
+ * @returns {string}
+ */
+export function searchFields(query, limit) {
+    let deferred3_0;
+    let deferred3_1;
+    try {
+        const val2 = +limit;
+        const ptr0 = passStringToWasm0(query, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        const len0 = WASM_VECTOR_LEN;
+        const ret = wasm.searchFields(ptr0, len0, val2);
+        deferred3_0 = ret[0];
+        deferred3_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred3_0, deferred3_1, 1);
+    }
 }
 
 /**

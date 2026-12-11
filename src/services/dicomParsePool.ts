@@ -9,7 +9,7 @@
  * files Python must read itself.
  */
 
-import type { ParseFile, ParseRequest, ParseResponse } from '../workers/dicomParse.worker';
+import type { CoreFunction, ParseFile, ParseRequest, ParseResponse } from '../workers/dicomParse.worker';
 
 export interface ParsedFiles {
   /** JSON list of [name, status, payload], one per file, in input order. */
@@ -145,6 +145,26 @@ class DicomParsePool {
     await this.start();
     const text = await this.call({ type: 'finish', id: this.callId(), resultsJson: JSON.stringify(results), outcomesJson: JSON.stringify(outcomes) });
     return JSON.parse(text);
+  }
+
+  /** Whether the WASM workers start (false where WebAssembly workers cannot run). */
+  async available(): Promise<boolean> {
+    try {
+      await this.start();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * A field lookup or gradient-file function of the Rust core, in the first
+   * worker. Arguments go as JSON values; the result is JSON text. Rejects
+   * with the core's error message.
+   */
+  async core(fn: CoreFunction, ...args: unknown[]): Promise<string> {
+    await this.start();
+    return this.call({ type: 'core', id: this.callId(), fn, args: args.map((a) => JSON.stringify(a ?? null)) });
   }
 
   /** Stop the workers (they are started again on the next parse). */

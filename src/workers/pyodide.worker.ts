@@ -6,8 +6,10 @@
  * schemas' Python rules ('initRules', 'runRules'), which needs only Pyodide,
  * numpy and pandas and dicompare's rules host. The dicompare package is
  * installed ('initialize') only for what still needs it: protocol files,
- * gradient files, field search, test DICOMs, the rule editor, and sessions
- * the WASM code hands to Python.
+ * test DICOMs, the rule editor, and sessions the WASM code hands to Python.
+ * Field search and information, field categories and gradient files are
+ * answered by the WASM workers; their handlers here serve only browsers
+ * where those workers cannot start.
  */
 
 /// <reference lib="webworker" />

@@ -709,6 +709,9 @@ class DicompareWorkerAPI {
     files: Record<string, string>,
     bMax: number | null
   ): Promise<{ fields: DicomField[] }> {
+    if (await dicomParsePool.available()) {
+      return JSON.parse(await dicomParsePool.core('loadGradientFile', files, bMax));
+    }
     await this.ensureInitialized();
     return this.sendRequest<{ fields: DicomField[] }>(
       { type: 'loadGradientFile', payload: { files, bMax } }
@@ -729,6 +732,9 @@ class DicompareWorkerAPI {
     bound: Array<{ protocolName: string; id: any; descriptors: string[] }>;
     unmatched: string[];
   }> {
+    if (await dicomParsePool.available()) {
+      return JSON.parse(await dicomParsePool.core('attachGradientFiles', acquisitions, files));
+    }
     await this.ensureInitialized();
     return this.sendRequest({ type: 'attachGradientFiles', payload: { acquisitions, files } });
   }
@@ -757,11 +763,17 @@ class DicompareWorkerAPI {
   // ==========================================================================
 
   async searchFields(query: string, limit: number = 20): Promise<any[]> {
+    if (await dicomParsePool.available()) {
+      return JSON.parse(await dicomParsePool.core('searchFields', query, limit));
+    }
     await this.ensureInitialized();
     return this.sendRequest({ type: 'searchFields', payload: { query, limit } });
   }
 
   async getFieldInfo(fieldOrTag: string): Promise<{ tag: string | null; name: string; type: string; fieldType: string } | null> {
+    if (await dicomParsePool.available()) {
+      return JSON.parse(await dicomParsePool.core('fieldInfo', fieldOrTag));
+    }
     await this.ensureInitialized();
     return this.sendRequest({ type: 'getFieldInfo', payload: { fieldOrTag } });
   }
@@ -936,6 +948,14 @@ class DicompareWorkerAPI {
     unhandledFields: number;
     unhandledFieldWarnings: string[];
   }> {
+    if (await dicomParsePool.available()) {
+      try {
+        return JSON.parse(await dicomParsePool.core('categorizeFields', fields, testData));
+      } catch {
+        // As the Python version: no categories when the fields cannot be read.
+        return { standardFields: 0, handledFields: 0, unhandledFields: 0, unhandledFieldWarnings: [] };
+      }
+    }
     await this.ensureInitialized();
     return this.sendRequest({ type: 'categorizeFields', payload: { fields, testData } });
   }

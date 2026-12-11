@@ -48,6 +48,23 @@ export class Session {
 export function analyzeRecords(records_json: string, timestamp: string): Analysis;
 
 /**
+ * Binds gradient files (`[{name, content}]`) to the acquisitions they
+ * describe: `{"acquisitions", "bound", "unmatched"}`.
+ */
+export function attachGradientFiles(acquisitions_json: string, files_json: string): string;
+
+/**
+ * The test-DICOM generator's field categories:
+ * `{"standardFields", "handledFields", "unhandledFields", "unhandledFieldWarnings"}`.
+ */
+export function categorizeFields(fields_json: string, test_data_json: string): string;
+
+/**
+ * `get_tag_info(fieldOrTag)` as JSON: `{"tag", "name", "type", "fieldType"}`.
+ */
+export function fieldInfo(field_or_tag: string): string;
+
+/**
  * Result rows with the rule outcomes (from rules_host.run_jobs) filled in.
  */
 export function finishResults(results_json: string, outcomes_json: string): string;
@@ -57,12 +74,23 @@ export function finishResults(results_json: string, outcomes_json: string): stri
  */
 export function firstReadSize(file_size: number): number;
 
+/**
+ * Diffusion descriptors from a gradient file (`{"dvs": text}` or
+ * `{"bvec": text, "bval": text}`) as derived fields: `{"fields": [...]}`.
+ */
+export function loadGradientFile(files_json: string, b_max?: number | null): string;
+
 export function loadOne(path: string, data: Uint8Array | number[], file_size: number): string;
 
 /**
  * Bytes to read next after `[3, need]`, having read `have`.
  */
 export function nextReadSize(have: number, need: number, file_size: number): number;
+
+/**
+ * `search_dicom_dictionary(query, limit)` as JSON.
+ */
+export function searchFields(query: string, limit: number): string;
 
 /**
  * Validation for an acquisition without images (rows from its table).
@@ -80,10 +108,15 @@ export interface InitOutput {
     readonly analysis_status: (a: number) => number;
     readonly analysis_text: (a: number) => [number, number];
     readonly analyzeRecords: (a: number, b: number, c: number, d: number) => number;
+    readonly attachGradientFiles: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly categorizeFields: (a: number, b: number, c: number, d: number) => [number, number, number, number];
+    readonly fieldInfo: (a: number, b: number) => [number, number];
     readonly finishResults: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly firstReadSize: (a: number) => number;
+    readonly loadGradientFile: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly loadOne: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly nextReadSize: (a: number, b: number, c: number) => number;
+    readonly searchFields: (a: number, b: number, c: number) => [number, number];
     readonly session_acquisitionNames: (a: number) => [number, number];
     readonly session_has: (a: number, b: number, c: number) => number;
     readonly session_new: (a: number, b: number) => [number, number, number];
