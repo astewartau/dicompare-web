@@ -20,6 +20,7 @@ export interface SchemaFieldOutput {
   contains_any?: any[];
   contains_all?: any[];
   severity?: 'error' | 'warning';
+  optional?: boolean;
   notes?: string;
   warningMessage?: string;
   errorMessage?: string;
@@ -83,6 +84,11 @@ export function fieldToSchemaField(
     if (field.severity === 'warning') {
       schemaField.severity = 'warning';
     }
+  }
+
+  // A field the data may lack (only serialized when set).
+  if (field.optional) {
+    schemaField.optional = true;
   }
 
   // Custom compliance messages are orthogonal to how the constraint is stored
