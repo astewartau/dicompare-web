@@ -130,9 +130,11 @@ class DicomParsePool {
   /**
    * Validate a web-app acquisition against a schema acquisition: against the
    * images of session `key` when given, else against the acquisition's own
-   * rows. Returns {results, jobs} (rule rows pending until finish()).
+   * rows. Returns the result rows (rule rows pending until finish()) and the
+   * rule jobs as JSON text, to hand to Pyodide unparsed (JavaScript would
+   * turn 2.0 into 2, which Python rules can tell apart).
    */
-  async validate(key: string | null, acquisitionJson: string, schemaJson: string, index: number | null): Promise<{ results: any[]; jobs: any[] }> {
+  async validate(key: string | null, acquisitionJson: string, schemaJson: string, index: number | null): Promise<{ results: any[]; jobs: string }> {
     await this.start();
     const text = await this.call({ type: 'validate', id: this.callId(), key, acquisitionJson, schemaJson, index });
     return JSON.parse(text);

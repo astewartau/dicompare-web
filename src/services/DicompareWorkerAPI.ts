@@ -254,9 +254,9 @@ class DicompareWorkerAPI {
   }
 
   /** Run rule jobs (from the WASM validator) in Pyodide: their outcomes. */
-  private async runRules(jobs: any[]): Promise<any[]> {
+  private async runRules(jobsJson: string): Promise<any[]> {
     await this.ensureRules();
-    const text = await this.sendRequest<string>({ type: 'runRules', payload: { jobsJson: JSON.stringify(jobs) } });
+    const text = await this.sendRequest<string>({ type: 'runRules', payload: { jobsJson } });
     return JSON.parse(text);
   }
 
@@ -588,7 +588,7 @@ class DicompareWorkerAPI {
 
     const { results, jobs } = await dicomParsePool.validate(sessionKey, acquisitionJson, schemaContent, index ?? null);
     let out = results;
-    if (jobs.length > 0) {
+    if (jobs !== '[]') {
       out = await dicomParsePool.finish(results, await this.runRules(jobs));
     }
     this.validationCache.set(cacheKey, out);
