@@ -227,6 +227,7 @@ export function processSchemaFieldForUI(schemaField: any): any {
     validationRule,
     ...(graded ? { graded } : {}),
     ...(schemaField.severity === 'warning' ? { severity: 'warning' as const } : {}),
+    ...(schemaField.optional === true ? { optional: true } : {}),
     ...(schemaField.notes ? { notes: schemaField.notes as string } : {}),
     ...(schemaField.warningMessage ? { warningMessage: schemaField.warningMessage as string } : {}),
     ...(schemaField.errorMessage ? { errorMessage: schemaField.errorMessage as string } : {}),

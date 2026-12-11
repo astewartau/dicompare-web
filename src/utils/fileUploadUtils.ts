@@ -78,18 +78,14 @@ export interface ProcessFilesOptions {
 }
 
 /**
- * Process uploaded files, filtering out directories and non-DICOM files
- * Also extracts .zip files and processes their contents
+ * The files to analyze from an upload: extracts .zip files and filters out
+ * directories and known non-DICOM files, without reading file contents.
  */
-export async function processUploadedFiles(
+export async function collectUploadedFiles(
   files: FileList,
-  optionsOrProgress?: ProcessFilesOptions | ((progress: { current: number; total: number; fileName: string }) => void)
-): Promise<FileObject[]> {
-  // Handle both old signature (callback) and new signature (options object)
-  const options: ProcessFilesOptions = typeof optionsOrProgress === 'function'
-    ? { onProgress: optionsOrProgress }
-    : optionsOrProgress || {};
-  const { onProgress, skipSizeCheck = false } = options;
+  options: { skipSizeCheck?: boolean } = {}
+): Promise<File[]> {
+  const { skipSizeCheck = false } = options;
   const filesArray = Array.from(files);
 
   // First, extract any zip files
@@ -155,6 +151,34 @@ export async function processUploadedFiles(
 
   console.log(`Processing ${actualFiles.length} files (${totalSizeGB.toFixed(2)} GB) out of ${filesArray.length} total items`);
   console.log('File details:', actualFiles.map(f => ({ name: f.name, size: f.size, type: f.type })));
+
+  return actualFiles;
+}
+
+/**
+ * Uploaded files as named Blobs for DicompareWorkerAPI.analyzeDicomFilesForUI,
+ * which reads only their headers.
+ */
+export async function collectDicomInputs(files: FileList): Promise<{ name: string; file: File }[]> {
+  // Only headers are read, so the size limit for whole-file reading does not apply.
+  const actual = await collectUploadedFiles(files, { skipSizeCheck: true });
+  return actual.map(file => ({ name: getUniqueFileName(file), file }));
+}
+
+/**
+ * Process uploaded files, filtering out directories and non-DICOM files
+ * Also extracts .zip files and processes their contents
+ */
+export async function processUploadedFiles(
+  files: FileList,
+  optionsOrProgress?: ProcessFilesOptions | ((progress: { current: number; total: number; fileName: string }) => void)
+): Promise<FileObject[]> {
+  // Handle both old signature (callback) and new signature (options object)
+  const options: ProcessFilesOptions = typeof optionsOrProgress === 'function'
+    ? { onProgress: optionsOrProgress }
+    : optionsOrProgress || {};
+  const { onProgress, skipSizeCheck = false } = options;
+  const actualFiles = await collectUploadedFiles(files, { skipSizeCheck });
 
   const fileObjects: FileObject[] = [];
 

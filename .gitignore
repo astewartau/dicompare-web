@@ -31,3 +31,4 @@ dist/
 # Pyodide offline bundle (downloaded at build time)
 /public/pyodide
 /out
+__pycache__/

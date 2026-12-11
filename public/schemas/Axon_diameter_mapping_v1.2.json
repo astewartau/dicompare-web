@@ -1,7 +1,7 @@
 {
   "name": "Axon diameter mapping",
   "description": "\n**Axon Diameter Mapping**\n\n**Overview:** Multi-shell diffusion-weighted MRI of the human brain that was optimized for axon diameter mapping using the power-law approach of Veraart et al. (2020)\n\n**Hardware requirements:** The modeling approach leverages (a) high *b*-values to suppress extra-axonal signal, and (b) strong diffusion-weighted strengths to maximize the sensitivity of diffusion-weighted MRI signal to restricted diffusion within micrometer-thin axons. Therefore, axon diameter mapping is currently limited to MRI scanners that are equipped with ultra-strong diffusion-weighting gradients, i.e. 300mT/m. Examples include Siemens 3T Connectom, Siemens 3T Connectom.X, and GE 3T Magnus. The protocol was optimized and tested on Siemens 3T Connectom.\n\n**Code:** Code to analyze the data is provided in https://github.com/NYU-DiffusionMRI/AxonRadiusMapping.  \n\n**Supporting data:** Rician signal biases impact the accuracy of Axon Diameter Mapping. Therefore it is important to collect supporting data from which a noise map can be derived.\n\n**References:**\n\n*Model:*  Veraart J, Nunes D, Rudrapatna U, Fieremans E, Jones DK, Novikov DS, Shemesh N. Noninvasive quantification of axon radii using diffusion MRI. Elife. 2020 Feb 12;9:e49855. doi: 10.7554/eLife.49855.\n\n*Reproducibility and protocol:* Veraart J, Raven EP, Edwards LJ, Weiskopf N, Jones DK. The variability of MR axon radii estimates in the human white matter. Hum Brain Mapp. 2021 May;42(7):2201-2213. doi: 10.1002/hbm.25359.\n\n*Interpretation:* Karat BG, Wren-Jarvis J, Raven EP, Khan AR, Jones DK, Palombo M, Veraart J. Revisiting the interpretation of axon diameter mapping using higher-order signal representations. Imaging Neurosci (Camb). 2026 Jan 9;4:IMAG.a.1080. doi: 10.1162/IMAG.a.1080. ",
-  "version": "1.2",
+  "version": "1.3",
   "authors": [
     "Jelle Veraart",
     "Erika Raven"
@@ -111,32 +111,37 @@
           "field": "ReceiveCoilName",
           "tag": "0018,1250",
           "value": "HEA;HEP",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "EchoSpacing",
           "tag": "derived",
           "value": 5.9,
           "tolerance": 0.05,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "GradientMode",
           "tag": "derived",
           "value": "Normal",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelAcquisitionTechnique",
           "tag": "0018,9078",
           "value": "GRAPPA",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelReductionFactorInPlane",
           "tag": "0018,9069",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "PercentPhaseFieldOfView",
@@ -254,7 +259,8 @@
           "field": "ReceiveCoilName",
           "tag": "0018,1250",
           "value": "HEA;HEP",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "DiffusionBValue",
@@ -290,13 +296,15 @@
           "tag": "derived",
           "value": 0.52,
           "tolerance": 0.05,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "GradientMode",
           "tag": "derived",
           "value": "Fast",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "MaxDiffGradient",
@@ -307,19 +315,22 @@
           "field": "MultibandFactor",
           "tag": "derived",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelAcquisitionTechnique",
           "tag": "0018,9078",
           "value": "GRAPPA",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelReductionFactorInPlane",
           "tag": "0018,9069",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "PercentPhaseFieldOfView",
@@ -537,7 +548,8 @@
           "field": "ReceiveCoilName",
           "tag": "0018,1250",
           "value": "HEA;HEP",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "DiffusionBValue",
@@ -574,13 +586,15 @@
           "tag": "derived",
           "value": 0.52,
           "tolerance": 0.05,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "GradientMode",
           "tag": "derived",
           "value": "Fast",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "MaxDiffGradient",
@@ -592,19 +606,22 @@
           "field": "MultibandFactor",
           "tag": "derived",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelAcquisitionTechnique",
           "tag": "0018,9078",
           "value": "GRAPPA",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelReductionFactorInPlane",
           "tag": "0018,9069",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "PercentPhaseFieldOfView",
@@ -783,7 +800,8 @@
           "field": "ReceiveCoilName",
           "tag": "0018,1250",
           "value": "HEA;HEP",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "DiffusionBValue",
@@ -819,13 +837,15 @@
           "tag": "derived",
           "value": 0.52,
           "tolerance": 0.05,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "GradientMode",
           "tag": "derived",
           "value": "Fast",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "MaxDiffGradient",
@@ -837,19 +857,22 @@
           "field": "MultibandFactor",
           "tag": "derived",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelAcquisitionTechnique",
           "tag": "0018,9078",
           "value": "GRAPPA",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelReductionFactorInPlane",
           "tag": "0018,9069",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "PercentPhaseFieldOfView",

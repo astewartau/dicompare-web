@@ -38,7 +38,7 @@ const PrivacyModal: React.FC<PrivacyModalProps> = ({ isOpen, onClose }) => {
           <div>
             <h4 className="text-sm font-semibold text-content-primary mb-2">How it works</h4>
             <p className="text-sm text-content-secondary leading-relaxed">
-              dicompare uses Pyodide to run Python-based DICOM validation directly in the browser via WebAssembly. Your files are read into browser memory, processed locally, and results are displayed without any network transfer.
+              dicompare reads and validates DICOM files directly in the browser with its WebAssembly core; schema rules and protocol files run in Python (Pyodide), also in the browser. Your files are read into browser memory, processed locally, and results are displayed without any network transfer.
             </p>
           </div>
 
@@ -46,7 +46,7 @@ const PrivacyModal: React.FC<PrivacyModalProps> = ({ isOpen, onClose }) => {
           <div>
             <h4 className="text-sm font-semibold text-content-primary mb-2">Third-party services</h4>
             <p className="text-sm text-content-secondary leading-relaxed">
-              dicompare never sends your DICOM files or their metadata anywhere. The website downloads the Pyodide runtime from cdn.jsdelivr.net and Python packages from PyPI, and counts page views with Cloudflare Web Analytics, which sets no cookies. None of these requests contains data from your files. The desktop app bundles Pyodide and its packages and makes none of these requests.
+              dicompare never sends your DICOM files or their metadata anywhere. When Python is needed, the website downloads the Pyodide runtime from cdn.jsdelivr.net (and, for protocol files, Python packages from PyPI), and counts page views with Cloudflare Web Analytics, which sets no cookies. None of these requests contains data from your files. The desktop app bundles Pyodide and its packages and makes none of these requests.
             </p>
           </div>
         </div>

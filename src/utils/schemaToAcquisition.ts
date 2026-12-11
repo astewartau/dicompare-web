@@ -114,6 +114,7 @@ export const convertSchemaToAcquisition = async (
             value: processedField.value ?? field.defaultValue ?? '',
             validationRule: processedField.validationRule || { type: 'exact' as const },
             severity: processedField.severity,
+            ...(processedField.optional ? { optional: true } : {}),
             ...(processedField.graded ? { graded: processedField.graded } : {}),
             ...(processedField.warningMessage ? { warningMessage: processedField.warningMessage } : {}),
             ...(processedField.errorMessage ? { errorMessage: processedField.errorMessage } : {}),

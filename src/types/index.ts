@@ -15,6 +15,9 @@ export interface DicomField {
   level: 'acquisition' | 'series';
   validationRule?: ValidationRule;
   severity?: FieldSeverity; // omitted = 'error' (a requirement)
+  // The data may lack this field (vendor- or format-specific): missing is
+  // not applicable instead of a failure. Omitted = false.
+  optional?: boolean;
   // Scalar numeric fields carry a graded constraint (the number-line editor's
   // model); it is the source of truth for those and supersedes validationRule/
   // severity. Non-numeric fields leave it undefined and use validationRule.
@@ -52,6 +55,7 @@ export interface SeriesField {
   value: any;
   validationRule?: ValidationRule;
   severity?: FieldSeverity; // omitted = 'error' (a requirement)
+  optional?: boolean; // see DicomField.optional
   graded?: GradedConstraint; // scalar numeric series fields (see DicomField.graded)
   // Custom warn/fail compliance messages (see DicomField). '%V' → value(s) found.
   warningMessage?: string;

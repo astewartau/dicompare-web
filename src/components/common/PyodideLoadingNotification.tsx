@@ -1,14 +1,37 @@
 import React, { useState, useEffect } from 'react';
 import { Loader2, CheckCircle2, AlertCircle, X, ChevronDown, ChevronUp } from 'lucide-react';
 import { usePyodide } from '../../contexts/PyodideContext';
+import type { PythonPurpose } from '../../services/DicompareWorkerAPI';
 
+/** What the loading is for, in the notification's words. */
+const LOADING_TEXT: Record<PythonPurpose, string> = {
+  rules: 'Loading Python for schema rules…',
+  protocol: 'Loading Python for protocol files…',
+  session: 'Loading Python to group this session…',
+  editor: 'Loading Python to run your code…',
+};
+
+/**
+ * Shown only while Python is loading for something the user is waiting for
+ * (or that was started on their behalf, like schema rules), briefly once it
+ * is ready, and on failure. Nothing on first load of the page: Python is not
+ * loaded until it is needed.
+ */
 const PyodideLoadingNotification: React.FC = () => {
   const { status } = usePyodide();
   const [dismissed, setDismissed] = useState(false);
   const [minimized, setMinimized] = useState(false);
   const [showSuccess, setShowSuccess] = useState(false);
 
-  // Show success message briefly when ready
+  // A new load shows the notification again.
+  useEffect(() => {
+    if (status.isLoading) {
+      setDismissed(false);
+      setShowSuccess(false);
+    }
+  }, [status.isLoading, status.purpose]);
+
+  // Show the ready message briefly.
   useEffect(() => {
     if (status.isReady && !dismissed) {
       setShowSuccess(true);
@@ -20,16 +43,17 @@ const PyodideLoadingNotification: React.FC = () => {
     }
   }, [status.isReady, dismissed]);
 
-  // Don't show if dismissed or not loading/ready
   if (dismissed || (!status.isLoading && !showSuccess && !status.error)) {
     return null;
   }
+
+  const title = status.purpose ? LOADING_TEXT[status.purpose] : 'Loading Python…';
 
   const getIcon = () => {
     if (status.error) {
       return <AlertCircle className="h-5 w-5 text-red-500" />;
     }
-    if (status.isReady || showSuccess) {
+    if (!status.isLoading) {
       return <CheckCircle2 className="h-5 w-5 text-green-500" />;
     }
     return <Loader2 className="h-5 w-5 text-brand-500 animate-spin" />;
@@ -37,12 +61,12 @@ const PyodideLoadingNotification: React.FC = () => {
 
   const getMessage = () => {
     if (status.error) {
-      return 'Failed to load Python environment';
+      return 'Python could not be loaded';
     }
-    if (status.isReady || showSuccess) {
-      return 'Python environment ready';
+    if (!status.isLoading) {
+      return 'Python ready';
     }
-    return status.currentOperation || 'Loading Python environment...';
+    return status.currentOperation || 'Loading…';
   };
 
   return (
@@ -57,7 +81,9 @@ const PyodideLoadingNotification: React.FC = () => {
           <div className="flex items-center gap-2">
             {getIcon()}
             <span className="text-sm font-medium text-content-primary">
-              {minimized ? (status.isLoading ? `${Math.round(status.progress)}%` : 'Ready') : 'Python Environment'}
+              {minimized
+                ? (status.isLoading ? `${Math.round(status.progress)}%` : status.error ? 'Failed' : 'Ready')
+                : (status.isLoading ? title : 'Python')}
             </span>
           </div>
           <div className="flex items-center gap-1">
@@ -67,7 +93,7 @@ const PyodideLoadingNotification: React.FC = () => {
             >
               {minimized ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
             </button>
-            {(status.isReady || status.error) && (
+            {!status.isLoading && (
               <button
                 onClick={() => setDismissed(true)}
                 className="p-1 text-content-tertiary hover:text-content-secondary rounded"
@@ -81,7 +107,7 @@ const PyodideLoadingNotification: React.FC = () => {
         {/* Content - only show when not minimized */}
         {!minimized && (
           <div className="px-3 py-2">
-            <p className="text-xs text-content-secondary mb-2">
+            <p className="text-xs text-content-secondary mb-2" data-testid="python-status">
               {getMessage()}
             </p>
 

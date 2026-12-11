@@ -1,9 +1,16 @@
-import React, { createContext, useContext, useState, useEffect, useCallback, useRef } from 'react';
-import { dicompareWorkerAPI } from '../services/DicompareWorkerAPI';
+import React, { createContext, useContext, useState, useEffect } from 'react';
+import { dicompareWorkerAPI, PythonPurpose } from '../services/DicompareWorkerAPI';
 
+/**
+ * Python (Pyodide) loading status for the page. Nothing loads Python here:
+ * it is loaded on demand by DicompareWorkerAPI (schema rules, protocol files,
+ * the rule editor), and this mirrors its progress for the notification.
+ */
 export interface PyodideStatus {
   isLoading: boolean;
   isReady: boolean;
+  /** What Python is being loaded for. */
+  purpose: PythonPurpose | null;
   progress: number;
   currentOperation: string;
   error: string | null;
@@ -11,7 +18,6 @@ export interface PyodideStatus {
 
 interface PyodideContextType {
   status: PyodideStatus;
-  ensureReady: () => Promise<void>;
 }
 
 const PyodideContext = createContext<PyodideContextType | null>(null);
@@ -24,83 +30,28 @@ export const usePyodide = () => {
   return context;
 };
 
+function toStatus(): PyodideStatus {
+  const s = dicompareWorkerAPI.getPythonStatus();
+  return {
+    isLoading: s.loading,
+    isReady: s.ready,
+    purpose: s.purpose,
+    progress: s.progress,
+    currentOperation: s.message,
+    error: s.error,
+  };
+}
+
 export const PyodideProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [status, setStatus] = useState<PyodideStatus>({
-    isLoading: false,
-    isReady: false,
-    progress: 0,
-    currentOperation: '',
-    error: null,
-  });
+  const [status, setStatus] = useState<PyodideStatus>(toStatus);
 
-  // Use ref to track initialization state to avoid stale closures
-  const initializingRef = useRef(false);
-  const initializedRef = useRef(false);
-
-  const ensureReady = useCallback(async () => {
-    // Check refs to prevent double initialization
-    if (initializedRef.current || initializingRef.current) {
-      return;
-    }
-
-    initializingRef.current = true;
-
-    setStatus(prev => ({
-      ...prev,
-      isLoading: true,
-      progress: 0,
-      currentOperation: 'Starting Python environment...',
-      error: null,
-    }));
-
-    try {
-      await dicompareWorkerAPI.ensureInitialized((progress) => {
-        setStatus(prev => ({
-          ...prev,
-          progress: progress.percentage,
-          currentOperation: progress.currentOperation || 'Loading...',
-        }));
-      });
-
-      initializedRef.current = true;
-      setStatus({
-        isLoading: false,
-        isReady: true,
-        progress: 100,
-        currentOperation: 'Ready',
-        error: null,
-      });
-    } catch (error) {
-      initializingRef.current = false;
-      setStatus(prev => ({
-        ...prev,
-        isLoading: false,
-        error: error instanceof Error ? error.message : 'Failed to initialize',
-      }));
-    }
+  useEffect(() => {
+    setStatus(toStatus());
+    return dicompareWorkerAPI.onPythonStatus(() => setStatus(toStatus()));
   }, []);
 
-  // Start loading immediately when provider mounts
-  useEffect(() => {
-    // Check if already initialized
-    if (dicompareWorkerAPI.isInitialized()) {
-      initializedRef.current = true;
-      setStatus({
-        isLoading: false,
-        isReady: true,
-        progress: 100,
-        currentOperation: 'Ready',
-        error: null,
-      });
-      return;
-    }
-
-    // Start background initialization
-    ensureReady();
-  }, [ensureReady]);
-
   return (
-    <PyodideContext.Provider value={{ status, ensureReady }}>
+    <PyodideContext.Provider value={{ status }}>
       {children}
     </PyodideContext.Provider>
   );

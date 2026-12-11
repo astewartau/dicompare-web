@@ -53,7 +53,6 @@ const TestDicomGeneratorModal: React.FC<TestDicomGeneratorModalProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [codeExecutionResult, setCodeExecutionResult] = useState<{ loading?: boolean; error?: string; success?: boolean } | null>(null);
-  const [pyodideReady, setPyodideReady] = useState(false);
   const [dismissedWarnings, setDismissedWarnings] = useState<Set<string>>(new Set());
   // Track which value source the user has chosen for each conflicting field
   // Key: fieldName, Value: 'schema' | 'test:<validationName>' to identify the specific test case
@@ -389,11 +388,7 @@ return test_data`;
     setCodeExecutionResult({ loading: true });
 
     try {
-      // Worker will be initialized automatically if needed
-      if (!pyodideReady) {
-        setPyodideReady(true);
-      }
-
+      // Runs in Pyodide's light runtime (numpy, pandas), loaded on first use.
       const wrappedCode = `
 import pandas as pd
 import numpy as np
