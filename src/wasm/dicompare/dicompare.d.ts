@@ -75,6 +75,13 @@ export function finishResults(results_json: string, outcomes_json: string): stri
 export function firstReadSize(file_size: number): number;
 
 /**
+ * Test DICOMs from schema test data (`generate_test_dicoms_from_schema`):
+ * the ZIP bytes. Throws an Error saying what is wrong when the input cannot
+ * be made into files.
+ */
+export function generateTestDicoms(test_data_json: string, fields_json: string, acquisition_info_json: string): Uint8Array;
+
+/**
  * Diffusion descriptors from a gradient file (`{"dvs": text}` or
  * `{"bvec": text, "bval": text}`) as derived fields: `{"fields": [...]}`.
  */
@@ -113,6 +120,7 @@ export interface InitOutput {
     readonly fieldInfo: (a: number, b: number) => [number, number];
     readonly finishResults: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly firstReadSize: (a: number) => number;
+    readonly generateTestDicoms: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
     readonly loadGradientFile: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly loadOne: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly nextReadSize: (a: number, b: number, c: number) => number;

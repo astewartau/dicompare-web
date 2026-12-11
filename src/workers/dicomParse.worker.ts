@@ -21,21 +21,11 @@
 
 import init, {
   analyzeRecords, Session, validateRows, finishResults,
-  fieldInfo, searchFields, categorizeFields, loadGradientFile, attachGradientFiles,
+  fieldInfo, searchFields, categorizeFields, loadGradientFile, attachGradientFiles, generateTestDicoms,
 } from '../wasm/dicompare/dicompare';
-import * as wasm from '../wasm/dicompare/dicompare';
 import { parseAll, type ParseFile } from './dicomRead';
 
 export type { ParseFile };
-
-/** The test-DICOM generator (zip bytes); throws on bad input. */
-function generateTestDicoms(testDataJson: string, fieldsJson: string, acquisitionInfoJson: string): Uint8Array {
-  const fn = (wasm as unknown as Record<string, unknown>).generateTestDicoms;
-  if (typeof fn !== 'function') {
-    throw new Error('This build of dicompare-web has no test-DICOM generator (rebuild src/wasm/dicompare)');
-  }
-  return (fn as (a: string, b: string, c: string) => Uint8Array)(testDataJson, fieldsJson, acquisitionInfoJson);
-}
 
 export type ParseRequest =
   | { type: 'parse'; id: number; files: ParseFile[] }

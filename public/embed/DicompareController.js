@@ -325,10 +325,10 @@ export class DicompareController {
 
     // Analyze files (10-100%): the worker reads only the headers.
     this.updateOutput(`Analyzing ${this.dicomFiles.length} DICOM files...`);
-    const files = this.dicomFiles.map(f => ({ name: f.name, file: f.file }));
+    const inputs = this.dicomFiles.map(f => ({ name: f.name, file: f.file }));
 
     const analysisResult = await this._sendRequest(
-      { type: 'analyzeFiles', payload: { files } },
+      { type: 'analyzeFiles', payload: { files: inputs } },
       (p) => {
         onProgress?.({
           percentage: 10 + Math.round(p.percentage * 0.9),

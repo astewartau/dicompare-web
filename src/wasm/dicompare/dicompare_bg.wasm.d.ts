@@ -11,6 +11,7 @@ export const categorizeFields: (a: number, b: number, c: number, d: number) => [
 export const fieldInfo: (a: number, b: number) => [number, number];
 export const finishResults: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const firstReadSize: (a: number) => number;
+export const generateTestDicoms: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
 export const loadGradientFile: (a: number, b: number, c: number, d: number) => [number, number, number, number];
 export const loadOne: (a: number, b: number, c: number, d: number, e: number) => [number, number];
 export const nextReadSize: (a: number, b: number, c: number) => number;
