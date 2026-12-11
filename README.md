@@ -14,7 +14,7 @@ dicompare is a collaboration between the [Neurodesk](https://www.neurodesk.org/)
 
 ## How It Works
 
-This app is a frontend built on top of the [`dicompare`](https://github.com/astewartau/dicompare) Python package, which runs in the browser via [Pyodide](https://pyodide.org/) (Python compiled to WebAssembly). All DICOM processing happens locally — no imaging data leaves your machine.
+This app is a frontend built on [`dicompare`](https://github.com/astewartau/dicompare). dicompare's Rust core, compiled to WebAssembly (`src/wasm/dicompare`, built by `scripts/build-wasm.sh`), reads the DICOM headers, groups them into acquisitions, validates them and writes test DICOMs. Python runs in the browser via [Pyodide](https://pyodide.org/) only when it is needed: schema rules and the rule editor (Pyodide with numpy, pandas and dicompare's rules host), and protocol files (the full dicompare package). All processing happens locally — no imaging data leaves your machine.
 
 For the command-line interface (CLI) or Python API, see the [`dicompare` pip package](https://github.com/astewartau/dicompare).
 
@@ -116,15 +116,15 @@ renderer.render(container, { acquisitions: chosen, complianceResults, schema });
 
 | Method | Returns | Description |
 |--------|---------|-------------|
-| `new DicompareController({ schemaUrl?, workerUrl?, updateOutput? })` | | `schemaUrl` is needed unless every `validate()` call passes its own `schema`. `workerUrl` defaults to the worker next to the module. |
+| `new DicompareController({ schemaUrl?, workerUrl?, wasmUrl?, updateOutput? })` | | `schemaUrl` is needed unless every `validate()` call passes its own `schema`. `workerUrl` defaults to the worker next to the module; `wasmUrl` to the WASM file built with the worker, next to it. |
 | `retainDicomFiles(files)` | `Promise<void>` | Keep DICOM files for later analysis. |
 | `retainGradientFiles(files)` | `Promise<void>` | (Optional) Keep `.dvs` / `.bvec` / `.bval` files; attached to the acquisitions during analysis. |
 | `analyze(files?, onProgress?)` | `Promise<Acquisition[]>` | Analyze the files (or the retained ones if `files` is omitted) into acquisitions, each with a `protocolName`. Starts the worker if needed. |
 | `validate(acquisitions, { schema?, schemaAcquisitionIndex?, onProgress? })` | `Promise<{ complianceResults, schema }>` | Validate the given acquisitions. `schema` is an object or JSON string (default: the one at `schemaUrl`); `schemaAcquisitionIndex` picks the schema acquisition to check against (default `0`). One `complianceResults` entry per acquisition, in order. |
 | `runValidation(onProgress?, { acquisitions?, schema?, schemaAcquisitionIndex? })` | `Promise<{ acquisitions, complianceResults, schema }>` | `analyze()` then `validate()`. `acquisitions` filters by protocol name list or predicate; the returned `acquisitions` are the checked ones. |
 | `loadSchema()` | `Promise<Object>` | The parsed schema at `schemaUrl` (cached). |
-| `getVersions(onProgress?)` | `Promise<{ python, dicompare }>` | Python and dicompare versions in the worker. Starts the worker if needed. |
-| `ensureInitialized(onProgress?)` | `Promise<void>` | Start the worker and load Pyodide and dicompare ahead of time. |
+| `getVersions(onProgress?)` | `Promise<{ python, dicompare }>` | dicompare's version, and the Python version once Python has been loaded (else `null`; only schemas with rules load it). Starts the worker if needed. |
+| `ensureInitialized(onProgress?)` | `Promise<void>` | Start the worker and its WASM ahead of time. |
 | `hasFiles()`, `hasCachedResults()`, `getCachedResults()`, `clearFiles()`, `terminate()` | | Retained-file and cache helpers, and worker shutdown. |
 
 ### Embed files
@@ -133,9 +133,10 @@ All files are served from `https://astewartau.github.io/dicompare-web/embed/`:
 
 | File | Description |
 |------|-------------|
-| `DicompareController.js` | ES module. Manages Pyodide worker lifecycle, DICOM analysis, and schema validation. Optionally accepts diffusion gradient files (`.dvs` / FSL `.bvec`+`.bval`) via `retainGradientFiles()`, deriving shell/direction descriptors and attaching them to the acquisitions before validation. |
+| `DicompareController.js` | ES module. Manages the worker, DICOM analysis, and schema validation. Optionally accepts diffusion gradient files (`.dvs` / FSL `.bvec`+`.bval`) via `retainGradientFiles()`, deriving shell/direction descriptors and attaching them to the acquisitions before validation. |
 | `DicompareReportRenderer.js` | ES module. Renders compliance results into DOM elements and generates printable HTML reports. |
-| `dicompare-worker.js` | Web Worker script. Runs Pyodide + dicompare Python package in a background thread. Loaded automatically by the controller via fetch + blob URL (no cross-origin issues). |
+| `dicompare-worker.js` | Web Worker script (built from `src/embed/dicompare-worker.ts` by `npm run build`). dicompare's WASM core reads only the DICOM headers, groups and validates; Pyodide (numpy, pandas, dicompare's rules host) is loaded from cdn.jsdelivr.net only for schemas with rules. Loaded automatically by the controller via fetch + blob URL (no cross-origin issues). |
+| `dicompare_bg.<hash>.wasm` | dicompare's WASM core, fetched by the worker (the name is built into the worker). |
 | `dicompare-embed.css` | Optional stylesheet for the report renderer. Uses CSS custom properties with fallback defaults — override `--color-primary`, `--color-border`, etc. to match your app's theme. |
 
 ### Available schemas
@@ -263,7 +264,7 @@ npm run dev:electron
 ### Building
 
 ```bash
-# Build web app
+# Build web app (and the embed worker into dist/embed/)
 npm run build
 
 # Build desktop app (choose your platform)

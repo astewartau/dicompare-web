@@ -1,27 +1,62 @@
 /**
- * DicompareWorkerAPI - Main thread wrapper for Web Worker communication
- * Provides the same interface as DicompareAPI but runs processing in background thread
+ * DicompareWorkerAPI - Main thread wrapper for dicompare's workers.
+ *
+ * Everything that reads, groups or checks DICOM runs in dicompare's WASM core
+ * (dicomParsePool). Python (Pyodide, in workers/pyodide.worker.ts) is started
+ * only when it is needed, and reports its loading through onPythonStatus():
+ * - the light runtime (Pyodide, numpy, pandas, dicompare's rules host) for
+ *   schema rules, the rule editor and the test-data code editor (ensureRules);
+ * - the full dicompare package for protocol files and the rare session whose
+ *   grouping the WASM code declines (ensureInitialized).
  */
 
 import type { WorkerRequest, WorkerResponse, PendingRequest, ProgressPayload } from '../workers/workerTypes';
 import { SchemaTemplate } from '../types/schema';
 import { Acquisition as UIAcquisition, DicomField } from '../types';
-import { FileObject } from '../utils/fileUploadUtils';
 import { fieldToSchemaField, seriesFieldToSchemaField } from '../utils/schemaFieldConverters';
 import { getEffectiveParams, getParameterDefinitions } from '../utils/validationParams';
-import { dicomParsePool, ParsedFiles } from './dicomParsePool';
-import type { ParseFile } from '../workers/dicomParse.worker';
+import { dicomParsePool } from './dicomParsePool';
+import type { CoreFunction, ParseFile } from '../workers/dicomParse.worker';
 
 /** A DICOM file to analyze: read lazily from a File/Blob, or bytes in memory. */
 export type DicomInput = ParseFile;
 
+/** What Python is being loaded for (the loading notification says so). */
+export type PythonPurpose = 'rules' | 'protocol' | 'session' | 'editor';
+
+/** Python loading state, for the page's notification. */
+export interface PythonStatus {
+  /** Something is loading now. */
+  loading: boolean;
+  /** The last load finished (nothing loading, no error). */
+  ready: boolean;
+  /** What the current (or last) load is for. */
+  purpose: PythonPurpose | null;
+  progress: number;
+  message: string;
+  error: string | null;
+}
+
+type LoadPhase = 'idle' | 'loading' | 'ready' | 'error';
+interface LoadState { phase: LoadPhase; purpose: PythonPurpose | null; progress: number; message: string; error: string | null }
+
+const idleLoad = (): LoadState => ({ phase: 'idle', purpose: null, progress: 0, message: '', error: null });
+
+/** Every browser that runs Pyodide runs WebAssembly workers, so this means a broken browser setup. */
+function wasmUnavailable(cause: unknown): Error {
+  const detail = cause instanceof Error ? cause.message : String(cause ?? '');
+  return new Error(
+    'dicompare could not start its WebAssembly workers in this browser' +
+    (detail ? ` (${detail})` : '') +
+    '. Use a current version of Chrome, Edge, Firefox or Safari, and check that WebAssembly and web workers are not blocked.'
+  );
+}
+
 // Reject a request if the worker goes completely silent this long — no
 // progress, no completion. This is an *inactivity* window, not a wall-clock
-// deadline: the worker streams progress messages throughout long jobs (parsing
-// hundreds of MB can legitimately take many minutes), and each message resets
-// the timer. Only a genuinely wedged or dead worker stays silent this long.
-// Sized to comfortably exceed the largest expected gap *between* progress
-// updates, not the total job duration.
+// deadline: the worker streams progress messages throughout long jobs, and
+// each message resets the timer. Only a genuinely wedged or dead worker stays
+// silent this long.
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes of silence
 
 /** A short hash of a string (cache keys). */
@@ -37,6 +72,7 @@ function hashText(text: string): string {
 }
 
 class DicompareWorkerAPI {
+  /** The Pyodide worker, created on first use. */
   private worker: Worker | null = null;
   private pendingRequests: Map<string, PendingRequest> = new Map();
   private requestId = 0;
@@ -44,20 +80,56 @@ class DicompareWorkerAPI {
   private initialized = false;
   /** Whether the loaded dicompare accepts rows from the WASM reader. */
   private supportsRecords = false;
-  /** Pyodide with pandas and the rules host (rules only; no dicompare install). */
+  /** Pyodide with pandas and the rules host (no dicompare install). */
   private rulesPromise: Promise<void> | null = null;
   /** Sessions kept in the WASM worker for validation: key -> opened. */
   private sessions = new Map<string, Promise<boolean>>();
   private sessionCounter = 0;
   /** Validation results by input (the matching panel validates every pair). */
   private validationCache = new Map<string, any[]>();
+  /** Loading state of the rules runtime and of the full install. */
+  private rulesLoad: LoadState = idleLoad();
+  private fullLoad: LoadState = idleLoad();
+  private statusListeners = new Set<(status: PythonStatus) => void>();
 
-  constructor() {
-    this.createWorker();
+  // ==========================================================================
+  // Python loading status
+  // ==========================================================================
+
+  /** The current Python loading status. */
+  getPythonStatus(): PythonStatus {
+    const loadingState = this.fullLoad.phase === 'loading' ? this.fullLoad
+      : this.rulesLoad.phase === 'loading' ? this.rulesLoad : null;
+    if (loadingState) {
+      return { loading: true, ready: false, purpose: loadingState.purpose, progress: loadingState.progress, message: loadingState.message, error: null };
+    }
+    const failed = this.fullLoad.phase === 'error' ? this.fullLoad : this.rulesLoad.phase === 'error' ? this.rulesLoad : null;
+    if (failed) {
+      return { loading: false, ready: false, purpose: failed.purpose, progress: 0, message: '', error: failed.error };
+    }
+    const done = this.fullLoad.phase === 'ready' ? this.fullLoad : this.rulesLoad.phase === 'ready' ? this.rulesLoad : null;
+    return { loading: false, ready: !!done, purpose: done?.purpose ?? null, progress: done ? 100 : 0, message: done ? 'Ready' : '', error: null };
+  }
+
+  /** Listen to Python loading; returns the unsubscribe function. */
+  onPythonStatus(listener: (status: PythonStatus) => void): () => void {
+    this.statusListeners.add(listener);
+    return () => { this.statusListeners.delete(listener); };
+  }
+
+  private setLoad(which: 'rules' | 'full', update: Partial<LoadState>): void {
+    if (which === 'rules') this.rulesLoad = { ...this.rulesLoad, ...update };
+    else this.fullLoad = { ...this.fullLoad, ...update };
+    const status = this.getPythonStatus();
+    this.statusListeners.forEach((l) => l(status));
+  }
+
+  private ensureWorker(): Worker {
+    if (!this.worker) this.createWorker();
+    return this.worker!;
   }
 
   private createWorker(): void {
-    // Create worker using Vite's worker import syntax
     this.worker = new Worker(
       new URL('../workers/pyodide.worker.ts', import.meta.url),
       { type: 'module' } // Use ES module worker with pyodide npm package
@@ -66,7 +138,7 @@ class DicompareWorkerAPI {
     this.worker.onmessage = this.handleMessage.bind(this);
     // A fatal worker error (crash, OOM, script load failure) never surfaces as a
     // normal 'error' message, so without this every in-flight request would hang
-    // forever. Reject them all and rebuild the worker so the app can recover.
+    // forever. Reject them all; the next request starts a fresh worker.
     this.worker.onerror = (event) => {
       console.error('[DicompareWorkerAPI] Worker error:', event);
       this.handleWorkerCrash(
@@ -103,9 +175,9 @@ class DicompareWorkerAPI {
   }
 
   /**
-   * Reject every in-flight request and tear down the (presumed dead) worker,
-   * then spin up a fresh one so the next request re-initializes cleanly instead
-   * of hanging on a corpse.
+   * Reject every in-flight request and tear down the (presumed dead) worker;
+   * the next request starts a fresh one and re-initializes cleanly instead of
+   * hanging on a corpse.
    */
   private handleWorkerCrash(error: Error): void {
     for (const pending of this.pendingRequests.values()) {
@@ -120,7 +192,10 @@ class DicompareWorkerAPI {
       this.worker.terminate();
       this.worker = null;
     }
-    this.createWorker();
+    if (this.rulesLoad.phase === 'loading') this.setLoad('rules', { phase: 'error', error: error.message });
+    if (this.fullLoad.phase === 'loading') this.setLoad('full', { phase: 'error', error: error.message });
+    this.rulesLoad = this.rulesLoad.phase === 'ready' ? idleLoad() : this.rulesLoad;
+    this.fullLoad = this.fullLoad.phase === 'ready' ? idleLoad() : this.fullLoad;
   }
 
   private handleMessage(event: MessageEvent<WorkerResponse>): void {
@@ -179,11 +254,12 @@ class DicompareWorkerAPI {
       this.armInactivityTimer(id);
 
       const fullRequest = { ...request, id } as WorkerRequest;
+      const worker = this.ensureWorker();
 
       if (transferables && transferables.length > 0) {
-        this.worker!.postMessage(fullRequest, transferables);
+        worker.postMessage(fullRequest, transferables);
       } else {
-        this.worker!.postMessage(fullRequest);
+        worker.postMessage(fullRequest);
       }
     });
   }
@@ -193,38 +269,44 @@ class DicompareWorkerAPI {
   // ==========================================================================
 
   /**
-   * Ensure Pyodide and dicompare are initialized
+   * Load Pyodide with the full dicompare package (protocol files, and sessions
+   * whose grouping the WASM code declines). `purpose` is what the loading
+   * notification names.
    */
   async ensureInitialized(
-    onProgress?: (progress: ProgressPayload) => void
+    onProgress?: (progress: ProgressPayload) => void,
+    purpose: PythonPurpose = 'protocol'
   ): Promise<void> {
     if (this.initialized) {
       return;
     }
 
     if (!this.initializationPromise) {
+      this.setLoad('full', { phase: 'loading', purpose, progress: 0, message: 'Starting Python...', error: null });
       // Clear the cached promise on failure (crash/timeout) so a later call can
       // retry init instead of forever awaiting the same rejected promise.
       this.initializationPromise = this.sendRequest<{ supportsRecords?: boolean }>(
         { type: 'initialize' },
-        onProgress
+        (p) => {
+          this.setLoad('full', { progress: p.percentage, message: p.currentOperation || 'Loading...' });
+          onProgress?.(p);
+        }
       ).then((versions) => {
         this.supportsRecords = !!versions?.supportsRecords;
+        this.initialized = true;
+        this.setLoad('full', { phase: 'ready', progress: 100, message: 'Ready' });
       }).catch((err) => {
         this.initializationPromise = null;
+        this.setLoad('full', { phase: 'error', error: err instanceof Error ? err.message : String(err) });
         throw err;
       });
-    } else if (onProgress) {
-      // If already initializing but caller wants progress, we can't provide it
-      // for the in-flight request, but we can at least await it
     }
 
     await this.initializationPromise;
-    this.initialized = true;
   }
 
   /**
-   * Check if initialized
+   * Whether the full dicompare package is loaded in Pyodide.
    */
   isInitialized(): boolean {
     return this.initialized;
@@ -238,19 +320,32 @@ class DicompareWorkerAPI {
   }
 
   /**
-   * Start Pyodide with pandas and dicompare's rules host, for schema rules.
-   * Much smaller than the full dicompare install (ensureInitialized).
+   * Start Pyodide with numpy, pandas and dicompare's rules host: schema
+   * rules, the rule editor and the test-data code editor. Much smaller than
+   * the full dicompare install (ensureInitialized). Safe to call often.
    */
-  ensureRules(): Promise<void> {
+  ensureRules(purpose: PythonPurpose = 'rules'): Promise<void> {
     if (!this.rulesPromise) {
-      this.rulesPromise = this.sendRequest<unknown>({ type: 'initRules' })
-        .then(() => undefined)
+      this.setLoad('rules', { phase: 'loading', purpose, progress: 0, message: 'Starting Python...', error: null });
+      this.rulesPromise = this.sendRequest<unknown>(
+        { type: 'initRules' },
+        (p) => this.setLoad('rules', { progress: p.percentage, message: p.currentOperation || 'Loading...' })
+      )
+        .then(() => {
+          this.setLoad('rules', { phase: 'ready', progress: 100, message: 'Ready' });
+        })
         .catch((err) => {
           this.rulesPromise = null;
+          this.setLoad('rules', { phase: 'error', error: err instanceof Error ? err.message : String(err) });
           throw err;
         });
     }
     return this.rulesPromise;
+  }
+
+  /** Whether the rules runtime is loaded (or loading). */
+  rulesRequested(): boolean {
+    return this.rulesPromise !== null;
   }
 
   /** Run rule jobs (from the WASM validator) in Pyodide: their outcomes. */
@@ -289,128 +384,54 @@ class DicompareWorkerAPI {
   // ==========================================================================
 
   /**
-   * Analyze DICOM files and return UI-ready acquisition format.
-   */
-  async analyzeFilesForUI(
-    files: FileObject[],
-    onProgress?: (progress: { currentFile: number; totalFiles: number; currentOperation: string; percentage: number }) => void
-  ): Promise<UIAcquisition[]> {
-    return this.analyzeDicomFilesForUI(files.map(f => ({ name: f.name, bytes: f.content })), onProgress);
-  }
-
-  /** analyzeFilesForUI in Python only (whole files sent to Pyodide). */
-  private async analyzeFilesInPython(
-    files: FileObject[],
-    onProgress?: (progress: { currentFile: number; totalFiles: number; currentOperation: string; percentage: number }) => void
-  ): Promise<UIAcquisition[]> {
-    // If not initialized, show init progress (0-30% of total)
-    const needsInit = !this.initialized;
-
-    if (needsInit && onProgress) {
-      const initProgressHandler = (p: ProgressPayload) => {
-        // Map init progress (0-100) to overall progress (0-30)
-        const scaledPercentage = Math.round(p.percentage * 0.3);
-        onProgress({
-          currentFile: 0,
-          totalFiles: files.length,
-          currentOperation: p.currentOperation || 'Initializing...',
-          percentage: scaledPercentage
-        });
-      };
-      await this.ensureInitialized(initProgressHandler);
-    } else {
-      await this.ensureInitialized();
-    }
-
-    console.log(`[DicompareWorkerAPI] Analyzing ${files.length} files...`);
-
-    const fileNames = files.map(f => f.name);
-    // Create transferable copies of the ArrayBuffers
-    const fileContents = files.map(f => f.content.buffer.slice(0));
-
-    const progressHandler = onProgress
-      ? (p: ProgressPayload) => {
-          // Map file processing progress (0-100) to overall progress (30-100)
-          const basePercentage = needsInit ? 30 : 0;
-          const scaleFactor = needsInit ? 0.7 : 1;
-          const scaledPercentage = Math.round(basePercentage + (p.percentage || 0) * scaleFactor);
-          onProgress({
-            currentFile: p.totalProcessed || 0,
-            totalFiles: p.totalFiles || files.length,
-            currentOperation: p.currentOperation || 'Processing...',
-            percentage: scaledPercentage
-          });
-        }
-      : undefined;
-
-    return this.sendRequest<UIAcquisition[]>(
-      { type: 'analyzeFiles', payload: { fileNames, fileContents } },
-      progressHandler,
-      fileContents // Transfer ownership for zero-copy
-    );
-  }
-
-  /**
    * Analyze DICOM files and return UI-ready acquisitions, reading only file
    * headers: several WASM workers parse the start of each file, then the same
-   * WASM code groups the rows into the acquisition table, so no Python is
-   * needed to show acquisitions. Python (for validation) starts loading in
-   * the background. Sessions the Rust code does not cover (a file only the
-   * Python reader reads, or grouping cases it does not reproduce) go to
-   * Python as before. Same result as analyze_dicom_files_for_ui.
+   * WASM code groups the rows into the acquisition table. The rules runtime
+   * (Python) starts loading in the background, as validation against a
+   * schema with rules will probably follow. A session whose grouping the WASM
+   * code declines (rare) is grouped by the dicompare package in Pyodide from
+   * the same rows. Same result as analyze_dicom_files_for_ui.
    */
   async analyzeDicomFilesForUI(
     files: DicomInput[],
     onProgress?: (progress: { currentFile: number; totalFiles: number; currentOperation: string; percentage: number }) => void
   ): Promise<UIAcquisition[]> {
     const total = files.length;
-    // Python is needed later only for schema rules; load that in the background.
-    this.ensureRules().catch(() => {});
+    if (!(await dicomParsePool.available())) {
+      throw wasmUnavailable(null);
+    }
+    // Validation will probably follow; schema rules need Python.
+    this.ensureRules('rules').catch(() => {});
 
-    const readWhole = async (): Promise<FileObject[]> =>
-      Promise.all(files.map(async f => ({
-        name: f.name,
-        content: f.bytes ?? new Uint8Array(await f.file!.arrayBuffer()),
-      })));
-
-    let parsed: ParsedFiles;
-    try {
-      parsed = await dicomParsePool.parse(files, (done) => {
-        onProgress?.({
-          currentFile: done,
-          totalFiles: total,
-          currentOperation: `Reading DICOM headers (${done}/${total})...`,
-          percentage: Math.round((done / Math.max(1, total)) * 90),
-        });
+    const parsed = await dicomParsePool.parse(files, (done) => {
+      onProgress?.({
+        currentFile: done,
+        totalFiles: total,
+        currentOperation: `Reading DICOM headers (${done}/${total})...`,
+        percentage: Math.round((done / Math.max(1, total)) * 90),
       });
-    } catch (err) {
-      console.warn('[DicompareWorkerAPI] WASM header reader unavailable, reading whole files:', err);
-      await this.ensureInitialized();
-      return this.analyzeFilesInPython(await readWhole(), onProgress);
-    }
+    });
 
-    if (parsed.fallbackNames.length === 0) {
-      onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Organizing acquisitions...', percentage: 90 });
-      const result = await dicomParsePool.analyze(parsed.recordsJson);
-      if (result.status === 0) {
-        onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Done', percentage: 100 });
-        const acquisitions = JSON.parse(result.text) as UIAcquisition[];
-        this.attachSession(acquisitions, parsed.recordsJson);
-        return acquisitions;
-      }
-      if (result.status === 1) {
-        throw new Error(result.text);
-      }
-      console.info('[DicompareWorkerAPI] Grouping this session in Python:', result.text);
+    onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Organizing acquisitions...', percentage: 90 });
+    const result = await dicomParsePool.analyze(parsed.recordsJson);
+    if (result.status === 0) {
+      onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Done', percentage: 100 });
+      const acquisitions = JSON.parse(result.text) as UIAcquisition[];
+      this.attachSession(acquisitions, parsed.recordsJson);
+      return acquisitions;
     }
+    if (result.status === 1) {
+      throw new Error(result.text);
+    }
+    console.info('[DicompareWorkerAPI] Grouping this session in Python:', result.text);
 
-    if (!this.initialized) {
-      onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Loading Python...', percentage: 50 });
-    }
-    await this.ensureInitialized();
+    onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Loading Python to group this session...', percentage: 50 });
+    await this.ensureInitialized(undefined, 'session');
     if (!this.supportsRecords) {
-      console.warn('[DicompareWorkerAPI] This dicompare version cannot take parsed headers; reading whole files');
-      return this.analyzeFilesInPython(await readWhole(), onProgress);
+      throw new Error(
+        `This session needs dicompare's Python grouping (${result.text}), ` +
+        'and the dicompare package loaded in Pyodide cannot take rows from the WASM reader.'
+      );
     }
 
     const progressHandler = onProgress
@@ -425,109 +446,9 @@ class DicompareWorkerAPI {
       : undefined;
 
     return this.sendRequest<UIAcquisition[]>(
-      { type: 'analyzeRecords', payload: parsed },
-      progressHandler,
-      parsed.fallbackContents
+      { type: 'analyzeRecords', payload: { recordsJson: parsed.recordsJson } },
+      progressHandler
     );
-  }
-
-  /**
-   * Analyze a single batch of DICOM files (for use with batch processor).
-   * Does not include initialization progress - assumes already initialized.
-   */
-  async analyzeBatchForUI(
-    files: FileObject[],
-    batchIndex: number,
-    totalBatches: number,
-    onProgress?: (progress: ProgressPayload) => void
-  ): Promise<UIAcquisition[]> {
-    // Headers and grouping in WASM (as analyzeDicomFilesForUI), else Python.
-    try {
-      const parsed = await dicomParsePool.parse(files.map(f => ({ name: f.name, bytes: f.content })));
-      if (parsed.fallbackNames.length === 0) {
-        const result = await dicomParsePool.analyze(parsed.recordsJson);
-        if (result.status === 0) return JSON.parse(result.text) as UIAcquisition[];
-        if (result.status === 1) throw new Error(result.text);
-      }
-    } catch (err) {
-      if (err instanceof Error && err.message.startsWith('Error analyzing DICOM files')) throw err;
-      console.warn('[DicompareWorkerAPI] WASM analysis unavailable, using Python:', err);
-    }
-    await this.ensureInitialized();
-
-    console.log(`[DicompareWorkerAPI] Analyzing batch ${batchIndex + 1}/${totalBatches} (${files.length} files)...`);
-
-    const fileNames = files.map(f => f.name);
-    // Create transferable copies of the ArrayBuffers
-    const fileContents = files.map(f => f.content.buffer.slice(0));
-
-    return this.sendRequest<UIAcquisition[]>(
-      { type: 'analyzeBatch', payload: { fileNames, fileContents, batchIndex, totalBatches } },
-      onProgress,
-      fileContents // Transfer ownership for zero-copy
-    );
-  }
-
-  /**
-   * Aggregate acquisitions from multiple batches.
-   * Merges acquisitions with the same protocolName.
-   */
-  aggregateAcquisitions(batchResults: UIAcquisition[][]): UIAcquisition[] {
-    const acquisitionMap = new Map<string, UIAcquisition>();
-
-    for (const batch of batchResults) {
-      for (const acq of batch) {
-        const key = acq.protocolName;
-        const existing = acquisitionMap.get(key);
-
-        if (existing) {
-          // Merge: combine file counts, merge series
-          existing.totalFiles = (existing.totalFiles || 0) + (acq.totalFiles || 0);
-          existing.sliceCount = (existing.sliceCount || 0) + (acq.sliceCount || 0);
-
-          // Merge series data (unique by name)
-          if (acq.series) {
-            const seriesMap = new Map(existing.series?.map(s => [s.name, s]) || []);
-            for (const series of acq.series) {
-              if (!seriesMap.has(series.name)) {
-                existing.series = existing.series || [];
-                existing.series.push(series);
-              } else {
-                // Merge series fields if same name exists
-                const existingSeries = seriesMap.get(series.name)!;
-                if (series.fields) {
-                  const existingFieldKeys = new Set(existingSeries.fields?.map(f => f.keyword || f.tag) || []);
-                  for (const field of series.fields) {
-                    const fieldKey = field.keyword || field.tag;
-                    if (!existingFieldKeys.has(fieldKey)) {
-                      existingSeries.fields = existingSeries.fields || [];
-                      existingSeries.fields.push(field);
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          // Merge acquisition-level fields
-          if (acq.acquisitionFields) {
-            const existingFieldKeys = new Set(existing.acquisitionFields?.map(f => f.keyword || f.tag) || []);
-            for (const field of acq.acquisitionFields) {
-              const fieldKey = field.keyword || field.tag;
-              if (!existingFieldKeys.has(fieldKey)) {
-                existing.acquisitionFields = existing.acquisitionFields || [];
-                existing.acquisitionFields.push(field);
-              }
-            }
-          }
-        } else {
-          // Clone the acquisition to avoid mutating original
-          acquisitionMap.set(key, { ...acq });
-        }
-      }
-    }
-
-    return Array.from(acquisitionMap.values());
   }
 
   // ==========================================================================
@@ -709,13 +630,7 @@ class DicompareWorkerAPI {
     files: Record<string, string>,
     bMax: number | null
   ): Promise<{ fields: DicomField[] }> {
-    if (await dicomParsePool.available()) {
-      return JSON.parse(await dicomParsePool.core('loadGradientFile', files, bMax));
-    }
-    await this.ensureInitialized();
-    return this.sendRequest<{ fields: DicomField[] }>(
-      { type: 'loadGradientFile', payload: { files, bMax } }
-    );
+    return JSON.parse(await this.core('loadGradientFile', files, bMax));
   }
 
   /**
@@ -732,19 +647,22 @@ class DicompareWorkerAPI {
     bound: Array<{ protocolName: string; id: any; descriptors: string[] }>;
     unmatched: string[];
   }> {
-    if (await dicomParsePool.available()) {
-      return JSON.parse(await dicomParsePool.core('attachGradientFiles', acquisitions, files));
-    }
-    await this.ensureInitialized();
-    return this.sendRequest({ type: 'attachGradientFiles', payload: { acquisitions, files } });
+    return JSON.parse(await this.core('attachGradientFiles', acquisitions, files));
   }
 
+  /** A function of the Rust core in the first WASM worker (JSON text). */
+  private async core(fn: CoreFunction, ...args: unknown[]): Promise<string> {
+    if (!(await dicomParsePool.available())) throw wasmUnavailable(null);
+    return dicomParsePool.core(fn, ...args);
+  }
+
+  /** Protocol files are read by the dicompare package in Pyodide. */
   private async _loadProtocolFile(
     fileContent: Uint8Array,
     fileName: string,
     fileType: string
   ): Promise<UIAcquisition[]> {
-    await this.ensureInitialized();
+    await this.ensureInitialized(undefined, 'protocol');
 
     console.log(`[DicompareWorkerAPI] Loading ${fileType} protocol: ${fileName}`);
 
@@ -763,19 +681,11 @@ class DicompareWorkerAPI {
   // ==========================================================================
 
   async searchFields(query: string, limit: number = 20): Promise<any[]> {
-    if (await dicomParsePool.available()) {
-      return JSON.parse(await dicomParsePool.core('searchFields', query, limit));
-    }
-    await this.ensureInitialized();
-    return this.sendRequest({ type: 'searchFields', payload: { query, limit } });
+    return JSON.parse(await this.core('searchFields', query, limit));
   }
 
   async getFieldInfo(fieldOrTag: string): Promise<{ tag: string | null; name: string; type: string; fieldType: string } | null> {
-    if (await dicomParsePool.available()) {
-      return JSON.parse(await dicomParsePool.core('fieldInfo', fieldOrTag));
-    }
-    await this.ensureInitialized();
-    return this.sendRequest({ type: 'getFieldInfo', payload: { fieldOrTag } });
+    return JSON.parse(await this.core('fieldInfo', fieldOrTag));
   }
 
   async getDicomTag(keyword: string): Promise<{ tag: string; name: string; vr: string; keyword: string } | null> {
@@ -923,20 +833,23 @@ class DicompareWorkerAPI {
   // Test DICOM Generation
   // ==========================================================================
 
+  /** Test DICOMs (a zip) from a schema acquisition's test data, written in WASM. */
   async generateTestDicomsFromSchema(
     acquisition: UIAcquisition,
     testData: Array<Record<string, any>>,
     fields: Array<{ name: string; tag: string | null; level: string; dataType?: string; vr?: string }>
   ): Promise<Blob> {
-    await this.ensureInitialized();
-
-    const result = await this.sendRequest<{ zipBytes: number[] }>({
-      type: 'generateTestDicoms',
-      payload: { acquisition, testData, fields }
-    });
-
-    const zipBytes = new Uint8Array(result.zipBytes);
-    return new Blob([zipBytes], { type: 'application/zip' });
+    if (!(await dicomParsePool.available())) throw wasmUnavailable(null);
+    const acquisitionInfo = {
+      protocolName: acquisition.protocolName,
+      seriesDescription: acquisition.seriesDescription || 'Generated Test Data',
+    };
+    const zipBytes = await dicomParsePool.generateTestDicoms(
+      JSON.stringify(testData),
+      JSON.stringify(fields),
+      JSON.stringify(acquisitionInfo)
+    );
+    return new Blob([zipBytes as BlobPart], { type: 'application/zip' });
   }
 
   async categorizeFields(
@@ -948,16 +861,12 @@ class DicompareWorkerAPI {
     unhandledFields: number;
     unhandledFieldWarnings: string[];
   }> {
-    if (await dicomParsePool.available()) {
-      try {
-        return JSON.parse(await dicomParsePool.core('categorizeFields', fields, testData));
-      } catch {
-        // As the Python version: no categories when the fields cannot be read.
-        return { standardFields: 0, handledFields: 0, unhandledFields: 0, unhandledFieldWarnings: [] };
-      }
+    try {
+      return JSON.parse(await this.core('categorizeFields', fields, testData));
+    } catch {
+      // As the Python version: no categories when the fields cannot be read.
+      return { standardFields: 0, handledFields: 0, unhandledFields: 0, unhandledFieldWarnings: [] };
     }
-    await this.ensureInitialized();
-    return this.sendRequest({ type: 'categorizeFields', payload: { fields, testData } });
   }
 
   // ==========================================================================
@@ -965,11 +874,13 @@ class DicompareWorkerAPI {
   // ==========================================================================
 
   /**
-   * Run arbitrary Python code and return the result.
-   * Used for custom code execution (e.g., test data generation scripts).
+   * Run Python code in the light runtime (numpy, pandas and the rules host as
+   * `dicompare_rules_host`; no dicompare package) and return the value of
+   * its last expression. Used by the rule editor and the test-data code
+   * editors.
    */
   async runPython(code: string): Promise<any> {
-    await this.ensureInitialized();
+    await this.ensureRules('editor');
     return this.sendRequest({ type: 'runPython', payload: { code } });
   }
 
@@ -986,6 +897,9 @@ class DicompareWorkerAPI {
       this.worker = null;
       this.initialized = false;
       this.initializationPromise = null;
+      this.rulesPromise = null;
+      this.rulesLoad = idleLoad();
+      this.fullLoad = idleLoad();
       for (const pending of this.pendingRequests.values()) {
         if (pending.timer) clearTimeout(pending.timer);
       }

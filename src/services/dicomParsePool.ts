@@ -3,19 +3,20 @@
  *
  * Files are handed out in small batches to several workers, which read only
  * the start of each file and parse it with dicompare's WASM reader. The
- * result is one JSON list, in the order of the input files, that dicompare's
- * Python code (`dicompare.io.dicom.preparsed_dicom_files`) turns back into
- * exactly the rows its own loader would build, plus the bytes of the few
- * files Python must read itself.
+ * result is one JSON list of records, in the order of the input files, that
+ * the same WASM code groups into the acquisition table (or, for the rare
+ * session it declines, dicompare's Python code turns back into its rows:
+ * `dicompare.io.dicom.preparsed_dicom_files`).
  */
 
 import type { CoreFunction, ParseFile, ParseRequest, ParseResponse } from '../workers/dicomParse.worker';
+import { pythonTimestamp, recordsJson } from '../workers/dicomRead';
+
+export { pythonTimestamp };
 
 export interface ParsedFiles {
   /** JSON list of [name, status, payload], one per file, in input order. */
   recordsJson: string;
-  fallbackNames: string[];
-  fallbackContents: ArrayBuffer[];
 }
 
 const BATCH_FILES = 48;
@@ -24,14 +25,6 @@ const BATCH_FILES = 48;
 export interface Analysis {
   status: number;
   text: string;
-}
-
-/** `pd.Timestamp.now().isoformat()`: local time, microseconds unless zero. */
-export function pythonTimestamp(d: Date = new Date()): string {
-  const p = (n: number, w = 2) => String(n).padStart(w, '0');
-  const base = `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
-  const ms = d.getMilliseconds();
-  return ms ? `${base}.${p(ms * 1000, 6)}` : base;
 }
 
 class DicomParsePool {
@@ -147,6 +140,28 @@ class DicomParsePool {
     return JSON.parse(text);
   }
 
+  /**
+   * Test DICOMs (zip bytes) from a schema acquisition's test data, in the
+   * first worker. Rejects with the generator's error message.
+   */
+  async generateTestDicoms(testDataJson: string, fieldsJson: string, acquisitionInfoJson: string): Promise<Uint8Array> {
+    await this.start();
+    const w = this.workers[0];
+    const id = this.callId();
+    return new Promise<Uint8Array>((resolve, reject) => {
+      const onMsg = (e: MessageEvent<ParseResponse>) => {
+        const m = e.data;
+        if ((m.type === 'bytes' || m.type === 'error') && m.id === id) {
+          w.removeEventListener('message', onMsg);
+          if (m.type === 'error') reject(new Error(m.message));
+          else resolve(new Uint8Array(m.buffer));
+        }
+      };
+      w.addEventListener('message', onMsg);
+      w.postMessage({ type: 'generate', id, testDataJson, fieldsJson, acquisitionInfoJson } satisfies ParseRequest);
+    });
+  }
+
   /** Whether the WASM workers start (false where WebAssembly workers cannot run). */
   async available(): Promise<boolean> {
     try {
@@ -181,7 +196,6 @@ class DicomParsePool {
   async parse(files: ParseFile[], onProgress?: (done: number, total: number) => void): Promise<ParsedFiles> {
     await this.start();
     const results: string[] = new Array(files.length);
-    const fallback = new Map<number, ArrayBuffer>();
     let next = 0;
     let done = 0;
     let batchId = 0;
@@ -213,7 +227,6 @@ class DicomParsePool {
         if (start === undefined) return;
         pending.delete(msg.id);
         msg.results.forEach((r, i) => { results[start + i] = r; });
-        msg.fallback.forEach(f => fallback.set(start + f.index, f.buffer));
         done += msg.results.length;
         onProgress?.(done, files.length);
         send();
@@ -225,27 +238,8 @@ class DicomParsePool {
     await Promise.all(this.workers.map(runWorker));
 
     // [name, status, payload]: each result is "[status,payload]".
-    const parts: string[] = new Array(files.length);
-    for (let i = 0; i < files.length; i++) {
-      parts[i] = `[${JSON.stringify(files[i].name)},${results[i].slice(1)}`;
-    }
-    const fallbackNames: string[] = [];
-    const fallbackContents: ArrayBuffer[] = [];
-    [...fallback.keys()].sort((a, b) => a - b).forEach(i => {
-      fallbackNames.push(files[i].name);
-      fallbackContents.push(fallback.get(i)!);
-    });
-    return { recordsJson: `[${parts.join(',')}]`, fallbackNames, fallbackContents };
+    return { recordsJson: recordsJson(files, results) };
   }
 }
 
 export const dicomParsePool = new DicomParsePool();
-
-/**
- * Whether the WASM header reader can run here (module workers and
- * WebAssembly). If a worker still fails to start, analyzeDicomFilesForUI
- * falls back to reading whole files.
- */
-export async function headerReaderAvailable(): Promise<boolean> {
-  return typeof Worker !== 'undefined' && typeof WebAssembly !== 'undefined';
-}

@@ -1,15 +1,15 @@
 /**
- * Pyodide Web Worker
- * Runs Python in a background thread to keep the main UI responsive.
+ * Pyodide Web Worker: the Python that dicompare-web still needs.
  *
- * Validation itself runs in WASM (the parse workers); this worker runs the
- * schemas' Python rules ('initRules', 'runRules'), which needs only Pyodide,
- * numpy and pandas and dicompare's rules host. The dicompare package is
- * installed ('initialize') only for what still needs it: protocol files,
- * test DICOMs, the rule editor, and sessions the WASM code hands to Python.
- * Field search and information, field categories and gradient files are
- * answered by the WASM workers; their handlers here serve only browsers
- * where those workers cannot start.
+ * Reading DICOM files, grouping, validation, field lookups, gradient files
+ * and test DICOMs all run in WASM (the parse workers). This worker is started
+ * only when Python is needed:
+ * - schema rules, the rule editor and the test-data code editor: the light
+ *   runtime ('initRules', 'runRules', 'runPython'): Pyodide, numpy, pandas and
+ *   dicompare's rules host (module `dicompare_rules_host`), no dicompare install;
+ * - protocol files and the rare session whose grouping the WASM code declines:
+ *   the full dicompare package ('initialize', 'loadProtocolFile',
+ *   'analyzeRecords' with the parse workers' records).
  */
 
 /// <reference lib="webworker" />
@@ -100,31 +100,46 @@ function ensurePyodide(): Promise<PyodideInstance> {
 }
 
 let rulesPromise: Promise<void> | null = null;
+/** Requests waiting for the rules runtime, told its progress. */
+const rulesWaiters = new Set<string>();
+
+function rulesProgress(percentage: number, currentOperation: string): void {
+  for (const id of rulesWaiters) sendProgress(id, { percentage, currentOperation });
+}
 
 /**
  * Pyodide with numpy and pandas and dicompare's rules host
  * (src/wasm/dicompare/rules_host.py, copied from dicompare by
  * scripts/build-wasm.sh), as the module `dicompare_rules_host`.
+ * `requestId` gets progress messages while it loads.
  */
-function ensureRules(): Promise<void> {
-  if (!rulesPromise) {
-    rulesPromise = (async () => {
-      const t0 = Date.now();
-      const py = await ensurePyodide();
-      await py.loadPackage(['numpy', 'pandas']);
-      py.globals.set('_rules_host_source', RULES_HOST_SOURCE);
-      py.runPython(`
+async function ensureRules(requestId?: string): Promise<void> {
+  if (requestId) rulesWaiters.add(requestId);
+  try {
+    if (!rulesPromise) {
+      rulesPromise = (async () => {
+        const t0 = Date.now();
+        rulesProgress(10, 'Loading Python runtime...');
+        const py = await ensurePyodide();
+        rulesProgress(50, 'Loading numpy and pandas...');
+        await py.loadPackage(['numpy', 'pandas']);
+        py.globals.set('_rules_host_source', RULES_HOST_SOURCE);
+        py.runPython(`
 import sys, types
 _m = types.ModuleType('dicompare_rules_host')
 exec(compile(_rules_host_source, 'rules_host.py', 'exec'), _m.__dict__)
 sys.modules['dicompare_rules_host'] = _m
 del _m, _rules_host_source
 `);
-      console.log(`[Worker] Rules runtime ready in ${Date.now() - t0}ms`);
-    })();
-    rulesPromise.catch(() => { rulesPromise = null; });
+        rulesProgress(100, 'Ready');
+        console.log(`[Worker] Rules runtime ready in ${Date.now() - t0}ms`);
+      })();
+      rulesPromise.catch(() => { rulesPromise = null; });
+    }
+    await rulesPromise;
+  } finally {
+    if (requestId) rulesWaiters.delete(requestId);
   }
-  return rulesPromise;
 }
 
 /** Run rule jobs from the WASM validator: outcomes as JSON text. */
@@ -266,11 +281,16 @@ print("[Worker] dicompare modules imported successfully")
 import json
 import sys
 import dicompare
-import dicompare.io.dicom
+try:
+    from dicompare.io.dicom import preparsed_dicom_files as _pp
+    _records = True
+    del _pp
+except ImportError:
+    _records = False
 json.dumps({
     'pyodide': '.'.join(map(str, sys.version_info[:3])),
     'dicompare': getattr(dicompare, '__version__', '${DICOMPARE_VERSION}'),
-    'records': hasattr(dicompare.io.dicom, 'preparsed_dicom_files'),
+    'records': _records,
 })
   `);
 
@@ -285,73 +305,16 @@ json.dumps({
 // Message Handlers
 // ============================================================================
 
-async function handleAnalyzeFiles(
-  id: string,
-  payload: { fileNames: string[]; fileContents: ArrayBuffer[] }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { fileNames, fileContents } = payload;
-  console.log(`[Worker] Analyzing ${fileNames.length} files...`);
-
-  // Set up progress callback that posts messages back to main thread
-  pyodide.globals.set('progress_callback', (progress: any) => {
-    const p = progress.toJs ? progress.toJs() : progress;
-    sendProgress(id, {
-      percentage: p.percentage || 0,
-      currentOperation: p.currentOperation || 'Processing...',
-      totalFiles: p.totalFiles || fileNames.length,
-      totalProcessed: p.totalProcessed || 0
-    });
-  });
-
-  // Convert ArrayBuffers to Uint8Arrays for Pyodide
-  const contents = fileContents.map(buf => new Uint8Array(buf));
-
-  pyodide.globals.set('dicom_file_names', fileNames);
-  pyodide.globals.set('dicom_file_contents', contents);
-
-  const result = await pyodide.runPythonAsync(`
-import json
-from dicompare.interface import analyze_dicom_files_for_ui
-
-names = list(dicom_file_names)
-total_files = len(names)
-print(f"[Worker] Processing {total_files} files...")
-
-dicom_bytes = {}
-for i, name in enumerate(names):
-    content = dicom_file_contents[i]
-    if hasattr(content, 'getBuffer'):
-        buf = content.getBuffer()
-        dicom_bytes[name] = bytes(buf.data)
-        buf.release()
-    elif hasattr(content, 'to_py'):
-        dicom_bytes[name] = bytes(content.to_py())
-    else:
-        dicom_bytes[name] = bytes(content)
-
-print(f"[Worker] Converted {len(dicom_bytes)} files, analyzing...")
-acquisitions = await analyze_dicom_files_for_ui(dicom_bytes, progress_callback)
-json.dumps(acquisitions, default=str)
-  `);
-
-  sendSuccess(id, JSON.parse(result as string));
-}
-
 /**
- * Analyze files whose headers were already read by the WASM parse workers:
- * the rows go to dicompare's loader in place of the file contents (only files
- * the Rust reader handed back come as bytes), so the analysis is the same as
- * for analyzeFiles.
+ * Group a session in Python: for the rare session whose grouping the WASM
+ * code declines. The rows come from the WASM parse workers (records JSON);
+ * Python reads no DICOM files.
  */
 async function handleAnalyzeRecords(
   id: string,
-  payload: { recordsJson: string; fallbackNames: string[]; fallbackContents: ArrayBuffer[] }
+  payload: { recordsJson: string }
 ): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { recordsJson, fallbackNames, fallbackContents } = payload;
+  if (!pyodide || !fullInit) throw new Error('dicompare is not installed in Pyodide');
 
   pyodide.globals.set('progress_callback', (progress: any) => {
     const p = progress.toJs ? progress.toJs() : progress;
@@ -362,101 +325,30 @@ async function handleAnalyzeRecords(
       totalProcessed: p.totalProcessed || 0
     });
   });
-  pyodide.globals.set('dicom_records_json', recordsJson);
-  pyodide.globals.set('dicom_fallback_names', fallbackNames);
-  pyodide.globals.set('dicom_fallback_contents', fallbackContents.map(buf => new Uint8Array(buf)));
+  pyodide.globals.set('dicom_records_json', payload.recordsJson);
 
-  const result = await pyodide.runPythonAsync(`
+  try {
+    const result = await pyodide.runPythonAsync(`
 import json
 from dicompare.interface import analyze_dicom_files_for_ui
 from dicompare.io.dicom import preparsed_dicom_files
 
-fallback = {}
-for i, name in enumerate(list(dicom_fallback_names)):
-    content = dicom_fallback_contents[i]
-    fallback[name] = bytes(content.to_py()) if hasattr(content, 'to_py') else bytes(content)
-
-files = preparsed_dicom_files(dicom_records_json, fallback)
-del fallback
+files = preparsed_dicom_files(dicom_records_json)
 acquisitions = await analyze_dicom_files_for_ui(files, progress_callback)
 del files
 json.dumps(acquisitions, default=str)
   `);
-
-  pyodide.globals.delete('dicom_records_json');
-  pyodide.globals.delete('dicom_fallback_names');
-  pyodide.globals.delete('dicom_fallback_contents');
-  sendSuccess(id, JSON.parse(result as string));
-}
-
-async function handleAnalyzeBatch(
-  id: string,
-  payload: { fileNames: string[]; fileContents: ArrayBuffer[]; batchIndex: number; totalBatches: number }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { fileNames, fileContents, batchIndex, totalBatches } = payload;
-  console.log(`[Worker] Analyzing batch ${batchIndex + 1}/${totalBatches} (${fileNames.length} files)...`);
-
-  // Set up progress callback scoped to this batch
-  pyodide.globals.set('progress_callback', (progress: any) => {
-    const p = progress.toJs ? progress.toJs() : progress;
-    sendProgress(id, {
-      percentage: p.percentage || 0,
-      currentOperation: `Batch ${batchIndex + 1}/${totalBatches}: ${p.currentOperation || 'Processing...'}`,
-      totalFiles: p.totalFiles || fileNames.length,
-      totalProcessed: p.totalProcessed || 0
-    });
-  });
-
-  // Convert ArrayBuffers to Uint8Arrays for Pyodide
-  const contents = fileContents.map(buf => new Uint8Array(buf));
-
-  pyodide.globals.set('dicom_file_names', fileNames);
-  pyodide.globals.set('dicom_file_contents', contents);
-  pyodide.globals.set('batch_index', batchIndex);
-  pyodide.globals.set('total_batches', totalBatches);
-
-  const result = await pyodide.runPythonAsync(`
-import json
-from dicompare.interface import analyze_dicom_files_for_ui
-
-names = list(dicom_file_names)
-batch_num = batch_index + 1
-num_batches = total_batches
-print(f"[Worker] Processing batch {batch_num}/{num_batches}: {len(names)} files...")
-
-dicom_bytes = {}
-for i, name in enumerate(names):
-    content = dicom_file_contents[i]
-    if hasattr(content, 'getBuffer'):
-        buf = content.getBuffer()
-        dicom_bytes[name] = bytes(buf.data)
-        buf.release()
-    elif hasattr(content, 'to_py'):
-        dicom_bytes[name] = bytes(content.to_py())
-    else:
-        dicom_bytes[name] = bytes(content)
-
-print(f"[Worker] Converted {len(dicom_bytes)} files, analyzing...")
-acquisitions = await analyze_dicom_files_for_ui(dicom_bytes, progress_callback)
-
-# Explicit cleanup to free memory before next batch
-del dicom_bytes
-del dicom_file_names
-del dicom_file_contents
-
-json.dumps(acquisitions, default=str)
-  `);
-
-  sendSuccess(id, JSON.parse(result as string));
+    sendSuccess(id, JSON.parse(result as string));
+  } finally {
+    pyodide.globals.delete('dicom_records_json');
+  }
 }
 
 async function handleLoadProtocolFile(
   id: string,
   payload: { fileContent: ArrayBuffer; fileName: string; fileType: string }
 ): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
+  if (!pyodide || !fullInit) throw new Error('dicompare is not installed in Pyodide');
 
   const { fileContent, fileName, fileType } = payload;
   console.log(`[Worker] Loading ${fileType} protocol: ${fileName}`);
@@ -491,205 +383,18 @@ json.dumps(acquisitions, default=str)
   sendSuccess(id, JSON.parse(result as string));
 }
 
-async function handleLoadGradientFile(
-  id: string,
-  payload: { files: Record<string, string>; bMax: number | null }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { files, bMax } = payload;
-  console.log(`[Worker] Deriving diffusion descriptors from gradient file(s): ${Object.keys(files).join(', ')}`);
-
-  pyodide.globals.set('_gradient_files_json', JSON.stringify(files));
-  pyodide.globals.set('_gradient_bmax', bMax);
-
-  const result = await pyodide.runPython(`
-import json
-from dicompare.interface import load_gradient_file_for_ui
-
-_files = json.loads(_gradient_files_json)
-_bmax = _gradient_bmax
-descriptors = load_gradient_file_for_ui(_files, _bmax)
-json.dumps(descriptors, default=str)
-  `);
-
-  sendSuccess(id, JSON.parse(result as string));
-}
-
-async function handleAttachGradientFiles(
-  id: string,
-  payload: { acquisitions: any[]; files: Array<{ name: string; content: string }> }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { acquisitions, files } = payload;
-  console.log(`[Worker] Binding ${files.length} gradient file(s) to ${acquisitions.length} acquisition(s)`);
-
-  pyodide.globals.set('_grad_acquisitions_json', JSON.stringify(acquisitions));
-  pyodide.globals.set('_grad_files_json', JSON.stringify(files));
-
-  await pyodide.runPython(`
-import json
-from dicompare.interface import attach_gradient_files_to_acquisitions
-
-_aj = _grad_acquisitions_json if isinstance(_grad_acquisitions_json, str) else _grad_acquisitions_json.to_py()
-_fj = _grad_files_json if isinstance(_grad_files_json, str) else _grad_files_json.to_py()
-_grad_result_json = json.dumps(
-    attach_gradient_files_to_acquisitions(json.loads(_aj), json.loads(_fj)),
-    default=str,
-)
-  `);
-
-  const result = pyodide.globals.get('_grad_result_json');
-  sendSuccess(id, JSON.parse(result as string));
-}
-
-async function handleSearchFields(
-  id: string,
-  payload: { query: string; limit: number }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { query, limit } = payload;
-
-  pyodide.globals.set('_search_query', query);
-  pyodide.globals.set('_search_limit', limit);
-
-  const result = await pyodide.runPython(`
-import json
-from dicompare.interface import search_dicom_dictionary
-
-results = search_dicom_dictionary(_search_query, _search_limit)
-json.dumps(results, default=str)
-  `);
-
-  sendSuccess(id, JSON.parse(result as string));
-}
-
-async function handleGetFieldInfo(
-  id: string,
-  payload: { fieldOrTag: string }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  pyodide.globals.set('_field_or_tag', payload.fieldOrTag);
-
-  const result = await pyodide.runPython(`
-import json
-from dicompare import get_tag_info
-
-info = get_tag_info(_field_or_tag)
-json.dumps(info, default=str)
-  `);
-
-  sendSuccess(id, JSON.parse(result as string));
-}
-
-async function handleGenerateTestDicoms(
-  id: string,
-  payload: { acquisition: any; testData: any[]; fields: any[] }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { acquisition, testData, fields } = payload;
-
-  pyodide.globals.set('test_data_rows', testData);
-  pyodide.globals.set('schema_fields', fields);
-  pyodide.globals.set('acquisition_info', {
-    protocolName: acquisition.protocolName,
-    seriesDescription: acquisition.seriesDescription || 'Generated Test Data'
-  });
-
-  await pyodide.runPythonAsync(`
-from dicompare.io import generate_test_dicoms_from_schema
-
-test_rows = test_data_rows.to_py() if hasattr(test_data_rows, 'to_py') else test_data_rows
-field_info = schema_fields.to_py() if hasattr(schema_fields, 'to_py') else schema_fields
-acq_info = acquisition_info.to_py() if hasattr(acquisition_info, 'to_py') else acquisition_info
-
-zip_bytes = generate_test_dicoms_from_schema(
-    test_data=test_rows,
-    field_definitions=field_info,
-    acquisition_info=acq_info
-)
-
-globals()['dicom_zip_bytes'] = list(zip_bytes)
-  `);
-
-  const zipBytesResult = await pyodide.runPython(`dicom_zip_bytes`);
-
-  let zipBytes: Uint8Array;
-  if (Array.isArray(zipBytesResult)) {
-    zipBytes = new Uint8Array(zipBytesResult);
-  } else if (zipBytesResult && (zipBytesResult as any).toJs) {
-    const jsArray = (zipBytesResult as any).toJs();
-    zipBytes = new Uint8Array(jsArray);
-  } else {
-    throw new Error('Unexpected format for ZIP bytes');
-  }
-
-  // Send the raw bytes - main thread will convert to Blob
-  sendSuccess(id, { zipBytes: Array.from(zipBytes) });
-}
-
-async function handleCategorizeFields(
-  id: string,
-  payload: { fields: any[]; testData: any[] }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { fields, testData } = payload;
-
-  pyodide.globals.set('field_definitions', fields);
-  pyodide.globals.set('test_data_rows', testData);
-
-  try {
-    const result = await pyodide.runPythonAsync(`
-import json
-from dicompare.io import categorize_fields, get_unhandled_field_warnings
-
-field_defs = field_definitions.to_py() if hasattr(field_definitions, 'to_py') else field_definitions
-test_rows = test_data_rows.to_py() if hasattr(test_data_rows, 'to_py') else test_data_rows
-
-categorized = categorize_fields(field_defs)
-warnings = get_unhandled_field_warnings(field_defs, test_rows)
-
-json.dumps({
-    'standardFields': len(categorized['standard']),
-    'handledFields': len(categorized['handled']),
-    'unhandledFields': len(categorized['unhandled']),
-    'unhandledFieldWarnings': warnings
-})
-    `);
-
-    sendSuccess(id, JSON.parse(result as string));
-  } catch {
-    sendSuccess(id, {
-      standardFields: 0,
-      handledFields: 0,
-      unhandledFields: 0,
-      unhandledFieldWarnings: []
-    });
-  }
-}
-
-async function handleClearCache(id: string): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  // Nothing is cached here any more: validation (and its cache) moved to
-  // DicompareWorkerAPI and the WASM workers.
-
-  sendSuccess(id, { cleared: true });
-}
-
+/**
+ * Run code from the rule editor or the test-data code editor in the light
+ * runtime (numpy, pandas, `dicompare_rules_host`); the result of the last
+ * expression is returned.
+ */
 async function handleRunPython(
   id: string,
   payload: { code: string }
 ): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
+  await ensureRules(id);
   const { code } = payload;
-  const result = await pyodide.runPython(code);
+  const result = await pyodide!.runPython(code);
   sendSuccess(id, result);
 }
 
@@ -704,7 +409,7 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
   try {
     switch (type) {
       case 'initRules':
-        await ensureRules();
+        await ensureRules(id);
         sendSuccess(id, { ready: true });
         break;
       case 'runRules':
@@ -720,38 +425,11 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         sendSuccess(id, versions);
         break;
       }
-      case 'analyzeFiles':
-        await handleAnalyzeFiles(id, request.payload);
-        break;
       case 'analyzeRecords':
         await handleAnalyzeRecords(id, request.payload);
         break;
-      case 'analyzeBatch':
-        await handleAnalyzeBatch(id, request.payload);
-        break;
       case 'loadProtocolFile':
         await handleLoadProtocolFile(id, request.payload);
-        break;
-      case 'loadGradientFile':
-        await handleLoadGradientFile(id, request.payload);
-        break;
-      case 'attachGradientFiles':
-        await handleAttachGradientFiles(id, request.payload);
-        break;
-      case 'searchFields':
-        await handleSearchFields(id, request.payload);
-        break;
-      case 'getFieldInfo':
-        await handleGetFieldInfo(id, request.payload);
-        break;
-      case 'generateTestDicoms':
-        await handleGenerateTestDicoms(id, request.payload);
-        break;
-      case 'categorizeFields':
-        await handleCategorizeFields(id, request.payload);
-        break;
-      case 'clearCache':
-        await handleClearCache(id);
         break;
       case 'runPython':
         await handleRunPython(id, request.payload);
@@ -765,4 +443,4 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 };
 
 // Signal that the worker script has loaded
-console.log('[Worker] Script loaded, waiting for initialize message...');
+console.log('[Worker] Script loaded');

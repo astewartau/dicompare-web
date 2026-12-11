@@ -35,9 +35,6 @@ const ValidationFunctionEditorModal: React.FC<ValidationFunctionEditorModalProps
 }) => {
   const { theme } = useTheme();
   const [editedFunc, setEditedFunc] = useState<SelectedFunction | null>(null);
-  const [pyodideReady, setPyodideReady] = useState(false);
-  const [pandasInstalled, setPandasInstalled] = useState(false);
-  const [dicompareInstalled, setDicompareInstalled] = useState(false);
   const [testResults, setTestResults] = useState<Record<string, { passed: boolean; error?: string; warning?: string; stdout?: string; loading?: boolean }>>({});
   const [activeTestDataTabs, setActiveTestDataTabs] = useState<Record<string, 'table' | 'code'>>({});
   const [testDataCode, setTestDataCode] = useState<Record<string, string>>({});
@@ -109,16 +106,14 @@ return test_data`;
     }
   }, [func]);
 
-  // Lazy initialize Pyodide only when needed
+  // Python (numpy, pandas and dicompare's rules host; no dicompare package),
+  // loaded on first use.
   const initializePyodideIfNeeded = async () => {
-    if (!pyodideReady) {
-      try {
-        await dicompareAPI.ensureInitialized();
-        setPyodideReady(true);
-      } catch (error) {
-        console.error('Failed to initialize Pyodide:', error);
-        throw error;
-      }
+    try {
+      await dicompareAPI.ensureRules('editor');
+    } catch (error) {
+      console.error('Failed to initialize Pyodide:', error);
+      throw error;
     }
   };
 
@@ -207,11 +202,6 @@ return test_data`;
 
     try {
       await initializePyodideIfNeeded();
-
-      // pandas is already loaded by the worker
-      if (!pandasInstalled) {
-        setPandasInstalled(true);
-      }
 
       const wrappedCode = `
 import pandas as pd
@@ -650,41 +640,11 @@ output
     }
 
     try {
-      // Install required packages if not already installed
-      const packagesToInstall = [];
-      let statusMessage = 'Installing ';
-      
-      if (!pandasInstalled) {
-        packagesToInstall.push('pandas');
-        statusMessage += 'pandas';
-      }
-      
-      if (!dicompareInstalled) {
-        if (packagesToInstall.length > 0) statusMessage += ' + ';
-        statusMessage += 'dicompare';
-        // The dicompare package should be available after PyodideManager initialization
-      }
-      
-      if (packagesToInstall.length > 0) {
-        setTestResults(prev => ({
-          ...prev,
-          [testCase.id]: { passed: false, loading: true, error: statusMessage + '...' }
-        }));
-
-        // pandas and dicompare are already loaded by the worker
-        if (!pandasInstalled) {
-          setPandasInstalled(true);
-        }
-
-        if (!dicompareInstalled) {
-          setDicompareInstalled(true);
-        }
-      }
-      
-      // Route the test through the SAME pip execution path as real validation
-      // (dicompare.interface.run_rule_test_case). This guarantees the sandbox,
-      // allowed imports, and list-cell types (tuples) match production, so a
-      // passing test means the rule actually works on real data. The payload is
+      // Route the test through the SAME code as real validation: dicompare's
+      // rules host (dicompare_rules_host.run_test_case, which the package's
+      // run_rule_test_case calls). This guarantees the sandbox, allowed
+      // imports, and list-cell types (tuples) match production, so a passing
+      // test means the rule actually works on real data. The payload is
       // base64-encoded JSON to avoid any Python string-escaping issues.
       // Effective params = declaration defaults <- configured values <- this
       // test case's overrides. Sent as rule.parameters, which the pip
@@ -707,7 +667,7 @@ output
 import json, base64
 
 try:
-    from dicompare.interface import run_rule_test_case
+    from dicompare_rules_host import run_test_case as run_rule_test_case
 except ImportError:
     run_rule_test_case = None
 
@@ -716,7 +676,7 @@ _payload = json.loads(base64.b64decode("${payloadB64}").decode("utf-8"))
 if run_rule_test_case is None:
     _out = {
         "passed": False,
-        "error": "This dicompare build is out of date — please update it to test validation functions (run_rule_test_case is unavailable).",
+        "error": "The rules host is not loaded, so validation functions cannot be tested.",
         "warning": None,
         "result": "fail",
         "expected_result": _payload.get("expected_result"),

@@ -1,5 +1,10 @@
 /**
- * DicompareController - Manages DICOM validation via dicompare/Pyodide.
+ * DicompareController - DICOM validation with dicompare in the browser.
+ *
+ * dicompare's WASM core reads the DICOM headers, groups them into
+ * acquisitions and validates them (in a worker, dicompare-worker.js, with its
+ * WASM file next to it). Python (Pyodide) is loaded only when the schema has
+ * rules.
  *
  * Provided by dicompare-web for embedding in third-party tools.
  * See: https://github.com/astewartau/dicompare-web
@@ -35,11 +40,14 @@ export class DicompareController {
    * @param {string} [options.schemaUrl] - URL or path to the dicompare schema JSON.
    *   Required unless every validate() call passes its own schema.
    * @param {string} [options.workerUrl] - URL to dicompare-worker.js (default: next to this module)
+   * @param {string} [options.wasmUrl] - URL of the worker's WASM file (default: the one
+   *   built with the worker, next to it)
    * @param {function} [options.updateOutput] - Callback for status messages
    */
   constructor(options = {}) {
     this.schemaUrl = options.schemaUrl || null;
     this.workerUrl = options.workerUrl || DEFAULT_WORKER_URL;
+    this.wasmUrl = options.wasmUrl || null;
     this.updateOutput = options.updateOutput || console.log;
 
     this.worker = null;
@@ -48,8 +56,12 @@ export class DicompareController {
     this.pendingRequests = new Map();
     this.requestId = 0;
 
-    // Retained DICOM files for validation
-    this.dicomFiles = []; // Array of { name: string, data: ArrayBuffer }
+    // Retained DICOM files for validation (only their headers are read)
+    this.dicomFiles = []; // Array of { name: string, file: Blob }
+
+    // Acquisition -> the worker's session holding its images (validation
+    // checks every image when the session is still kept)
+    this._sessionKeys = new WeakMap();
 
     // Retained diffusion gradient files (.dvs / .bvec / .bval), optional
     this.gradientFiles = []; // Array of { name: string, content: string }
@@ -78,10 +90,9 @@ export class DicompareController {
     this.complianceResults = null;
 
     for (const file of files) {
-      const buffer = await file.arrayBuffer();
       this.dicomFiles.push({
         name: file.webkitRelativePath || file._webkitRelativePath || file.name,
-        data: buffer
+        file
       });
     }
     this.updateOutput(`Retained ${this.dicomFiles.length} DICOM files for validation.`);
@@ -163,14 +174,20 @@ export class DicompareController {
   }
 
   /**
-   * Initialize the Pyodide worker (lazy, only on first call).
+   * Start the worker and its WASM (lazy, only on first call). Python is not
+   * loaded here: only when a schema with rules is used.
    */
   async ensureInitialized(onProgress) {
     if (this.initialized) return;
     await this._createWorker();
     if (!this.initializationPromise) {
+      // The worker may run from a blob URL: tell it where its WASM is.
+      const baseUrl = new URL('.', new URL(this.workerUrl, self.location.href)).href;
+      const payload = this.wasmUrl
+        ? { wasmUrl: new URL(this.wasmUrl, self.location.href).href }
+        : { baseUrl };
       this.initializationPromise = this._sendRequest(
-        { type: 'initialize' },
+        { type: 'initialize', payload },
         onProgress
       ).catch((err) => {
         // Reset so user can retry
@@ -187,13 +204,42 @@ export class DicompareController {
   }
 
   /**
-   * Python and dicompare versions running in the worker. Initializes the
-   * worker first if needed.
-   * @returns {Promise<{ python: string, dicompare: string }>}
+   * dicompare's version and the Python version running in the worker.
+   * Initializes the worker first if needed. python is null until Python has
+   * been loaded (only schemas with rules load it).
+   * @returns {Promise<{ python: string|null, dicompare: string }>}
    */
   async getVersions(onProgress) {
     await this.ensureInitialized(onProgress);
+    const versions = await this._sendRequest({ type: 'versions' });
+    this.versions = {
+      python: versions?.pyodide ?? null,
+      dicompare: versions?.dicompare ?? null
+    };
     return { ...this.versions };
+  }
+
+  /** Whether a schema (JSON text) has rules, which need Python. */
+  _schemaHasRules(schemaContent) {
+    try {
+      const acqs = Object.values(JSON.parse(schemaContent).acquisitions || {});
+      return acqs.some((a) => Array.isArray(a?.rules) && a.rules.length > 0);
+    } catch {
+      return false;
+    }
+  }
+
+  /** Start loading Python in the background when the schema has rules. */
+  async _prefetchRules(schemaContent) {
+    try {
+      const content = schemaContent ?? (this.schemaUrl ? await this._loadSchema() : null);
+      if (content && this._schemaHasRules(content) && !this._rulesRequested) {
+        this._rulesRequested = true;
+        this._sendRequest({ type: 'initRules' }).catch(() => { this._rulesRequested = false; });
+      }
+    } catch {
+      // Validation loads Python itself if needed.
+    }
   }
 
   /**
@@ -266,25 +312,26 @@ export class DicompareController {
       throw new Error('No DICOM files available for validation');
     }
 
-    // Initialize Pyodide (0-40%)
-    this.updateOutput('Initializing Python runtime for DICOM validation...');
+    // Start the worker and its WASM (0-10%)
+    this.updateOutput('Starting dicompare...');
     await this.ensureInitialized((p) => {
       onProgress?.({
-        percentage: Math.round(p.percentage * 0.4),
+        percentage: Math.round(p.percentage * 0.1),
         currentOperation: p.currentOperation
       });
     });
+    // Schema rules need Python: load it while the files are read.
+    this._prefetchRules();
 
-    // Analyze files (40-100%)
+    // Analyze files (10-100%): the worker reads only the headers.
     this.updateOutput(`Analyzing ${this.dicomFiles.length} DICOM files...`);
-    const fileNames = this.dicomFiles.map(f => f.name);
-    const fileContents = this.dicomFiles.map(f => f.data.slice(0)); // Copy for transfer
+    const files = this.dicomFiles.map(f => ({ name: f.name, file: f.file }));
 
     const analysisResult = await this._sendRequest(
-      { type: 'analyzeFiles', payload: { fileNames, fileContents } },
+      { type: 'analyzeFiles', payload: { files } },
       (p) => {
         onProgress?.({
-          percentage: 40 + Math.round(p.percentage * 0.6),
+          percentage: 10 + Math.round(p.percentage * 0.9),
           currentOperation: p.currentOperation || 'Analyzing DICOM files...'
         });
       }
@@ -295,6 +342,7 @@ export class DicompareController {
     let acquisitions = typeof raw === 'object' && !Array.isArray(raw)
       ? Object.entries(raw).map(([name, data]) => ({ ...data, protocolName: name }))
       : Array.isArray(raw) ? raw : [];
+    const sessionKey = analysisResult.sessionKey || null;
 
     // Attach diffusion gradient files (if provided) so shell/direction
     // descriptors are present before validation.
@@ -312,6 +360,9 @@ export class DicompareController {
       }
     }
 
+    if (sessionKey) {
+      for (const a of acquisitions) this._sessionKeys.set(a, sessionKey);
+    }
     this.acquisitions = acquisitions;
     this.complianceResults = null;
     onProgress?.({ percentage: 100, currentOperation: 'Analysis complete' });
@@ -344,6 +395,7 @@ export class DicompareController {
     }
     const schema = JSON.parse(schemaContent);
     const schemaName = schema.name || 'protocol schema';
+    this._prefetchRules(schemaContent);
 
     this.updateOutput(`Validating against ${schemaName}...`);
     onProgress?.({ percentage: 0, currentOperation: `Validating against ${schemaName}...` });
@@ -363,8 +415,15 @@ export class DicompareController {
           payload: {
             acquisition: acq,
             schemaContent,
-            acquisitionIndex: schemaAcquisitionIndex
+            acquisitionIndex: schemaAcquisitionIndex,
+            sessionKey: this._sessionKeys.get(acq) || null
           }
+        }, (p) => {
+          if (p?.currentOperation) this.updateOutput(p.currentOperation);
+          onProgress?.({
+            percentage: Math.round((i / acquisitions.length) * 100),
+            currentOperation: p?.currentOperation || `Validating ${acquisitionName}...`
+          });
         });
         complianceResults.push({
           acquisitionName,
@@ -381,7 +440,7 @@ export class DicompareController {
 
   /**
    * Run the full validation pipeline:
-   * 1. Initialize Pyodide (if needed)
+   * 1. Start the worker (if needed)
    * 2. Analyze DICOM files -> acquisitions
    * 3. Validate each acquisition (or the chosen ones) against the schema
    * @param {function} [onProgress] - Progress callback({ percentage, currentOperation })
@@ -449,6 +508,7 @@ export class DicompareController {
       this.initialized = false;
       this.initializationPromise = null;
       this.versions = null;
+      this._rulesRequested = false;
       this.pendingRequests.clear();
     }
     if (this._workerBlobUrl) {

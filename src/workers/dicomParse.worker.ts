@@ -4,9 +4,7 @@
  * Reads only the start of each file (File.slice, growing until the whole
  * header is in) and parses it with dicompare's Rust reader compiled to WASM.
  * The rows it returns are exactly what dicompare's Python loader builds for
- * the file; they go to the Pyodide worker instead of the file contents.
- * Files the Rust reader hands back (rare: unusual encodings and the like) are
- * read whole and returned for Python to parse.
+ * the file. Files it cannot read are skipped, as dicompare skips them.
  *
  * It also builds the acquisition table from all files' rows ('analyze'), with
  * the same Rust code, so acquisitions show without Python, and validates
@@ -15,20 +13,28 @@
  * (Pyodide) only runs the schema's rules, which 'validate' returns as jobs.
  * 'core' answers field lookups and gradient files ('fieldInfo',
  * 'searchFields', 'categorizeFields', 'loadGradientFile',
- * 'attachGradientFiles') with the same Rust code dicompare's Python uses.
+ * 'attachGradientFiles') with the same Rust code dicompare's Python uses, and
+ * 'generate' writes test DICOMs (a zip) from a schema's test data.
  */
 
 /// <reference lib="webworker" />
 
 import init, {
-  loadOne, firstReadSize, nextReadSize, analyzeRecords, Session, validateRows, finishResults,
+  analyzeRecords, Session, validateRows, finishResults,
   fieldInfo, searchFields, categorizeFields, loadGradientFile, attachGradientFiles,
 } from '../wasm/dicompare/dicompare';
+import * as wasm from '../wasm/dicompare/dicompare';
+import { parseAll, type ParseFile } from './dicomRead';
 
-export interface ParseFile {
-  name: string;
-  file?: Blob;
-  bytes?: Uint8Array;
+export type { ParseFile };
+
+/** The test-DICOM generator (zip bytes); throws on bad input. */
+function generateTestDicoms(testDataJson: string, fieldsJson: string, acquisitionInfoJson: string): Uint8Array {
+  const fn = (wasm as unknown as Record<string, unknown>).generateTestDicoms;
+  if (typeof fn !== 'function') {
+    throw new Error('This build of dicompare-web has no test-DICOM generator (rebuild src/wasm/dicompare)');
+  }
+  return (fn as (a: string, b: string, c: string) => Uint8Array)(testDataJson, fieldsJson, acquisitionInfoJson);
 }
 
 export type ParseRequest =
@@ -39,6 +45,7 @@ export type ParseRequest =
   | { type: 'validate'; id: number; key: string | null; acquisitionJson: string; schemaJson: string; index: number | null }
   | { type: 'finish'; id: number; resultsJson: string; outcomesJson: string }
   | { type: 'core'; id: number; fn: CoreFunction; args: string[] }
+  | { type: 'generate'; id: number; testDataJson: string; fieldsJson: string; acquisitionInfoJson: string }
   | { type: 'init' };
 
 /** Field lookups and gradient files in the Rust core; arguments are JSON text. */
@@ -64,7 +71,8 @@ export type ParseResponse =
   | { type: 'ready' }
   | { type: 'analyzed'; id: number; status: number; text: string }
   | { type: 'done'; id: number; text: string }
-  | { type: 'result'; id: number; results: string[]; fallback: { index: number; buffer: ArrayBuffer }[] }
+  | { type: 'result'; id: number; results: string[] }
+  | { type: 'bytes'; id: number; buffer: ArrayBuffer }
   | { type: 'error'; id?: number; message: string };
 
 let ready: Promise<unknown> | null = null;
@@ -75,38 +83,6 @@ const sessions = new Map<string, Session>();
 function ensureInit(): Promise<unknown> {
   if (!ready) ready = init();
   return ready;
-}
-
-async function parseOne(f: ParseFile): Promise<{ result: string; whole?: ArrayBuffer }> {
-  if (f.bytes) {
-    const result = loadOne(f.name, f.bytes, f.bytes.length);
-    if (result.startsWith('[2,')) {
-      return { result, whole: f.bytes.slice().buffer };
-    }
-    return { result };
-  }
-  const blob = f.file!;
-  const size = blob.size;
-  let have = firstReadSize(size);
-  let head = new Uint8Array(await blob.slice(0, have).arrayBuffer());
-  for (;;) {
-    const result = loadOne(f.name, head, size);
-    if (result.startsWith('[3,')) {
-      const need = Number(result.slice(3, -1));
-      const next = nextReadSize(head.length, need, size);
-      if (next <= head.length) {
-        // Cannot grow: the file is shorter than the header claims.
-        return { result: '[2,"truncated header"]', whole: await blob.arrayBuffer() };
-      }
-      have = next;
-      head = new Uint8Array(await blob.slice(0, have).arrayBuffer());
-      continue;
-    }
-    if (result.startsWith('[2,')) {
-      return { result, whole: head.length >= size ? head.buffer as ArrayBuffer : await blob.arrayBuffer() };
-    }
-    return { result };
-  }
 }
 
 self.onmessage = async (event: MessageEvent<ParseRequest>) => {
@@ -150,28 +126,19 @@ self.onmessage = async (event: MessageEvent<ParseRequest>) => {
       (self as unknown as Worker).postMessage({ type: 'done', id: msg.id, text } satisfies ParseResponse);
       return;
     }
+    if (msg.type === 'generate') {
+      const bytes = generateTestDicoms(msg.testDataJson, msg.fieldsJson, msg.acquisitionInfoJson);
+      const buffer = bytes.slice().buffer as ArrayBuffer;
+      (self as unknown as Worker).postMessage({ type: 'bytes', id: msg.id, buffer } satisfies ParseResponse, [buffer]);
+      return;
+    }
     if (msg.type === 'finish') {
       const text = finishResults(msg.resultsJson, msg.outcomesJson);
       (self as unknown as Worker).postMessage({ type: 'done', id: msg.id, text } satisfies ParseResponse);
       return;
     }
-    const results: string[] = [];
-    const fallback: { index: number; buffer: ArrayBuffer }[] = [];
-    for (let i = 0; i < msg.files.length; i++) {
-      let out: { result: string; whole?: ArrayBuffer };
-      try {
-        out = await parseOne(msg.files[i]);
-      } catch (err) {
-        // Unreadable file (e.g. removed while reading): Python skips such files too.
-        out = { result: JSON.stringify([1, `could not read file: ${err instanceof Error ? err.message : String(err)}`]) };
-      }
-      results.push(out.result);
-      if (out.whole) fallback.push({ index: i, buffer: out.whole });
-    }
-    (self as unknown as Worker).postMessage(
-      { type: 'result', id: msg.id, results, fallback } satisfies ParseResponse,
-      fallback.map(f => f.buffer)
-    );
+    const results = await parseAll(msg.files);
+    (self as unknown as Worker).postMessage({ type: 'result', id: msg.id, results } satisfies ParseResponse);
   } catch (err) {
     (self as unknown as Worker).postMessage({
       type: 'error',

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useCallback, ReactNode, useRef, useState } from 'react';
+import React, { createContext, useContext, useCallback, useEffect, ReactNode, useRef, useState } from 'react';
 import { Waypoints, X } from 'lucide-react';
 import { Acquisition, DicomField, Series, SeriesField, SelectedValidationFunction, AcquisitionSelection } from '../types';
 import { SchemaBinding, UnifiedSchema } from '../hooks/useSchemaService';
@@ -146,6 +146,33 @@ export const WorkspaceProvider: React.FC<WorkspaceProviderProps> = ({ children }
 
   // Cache for schema acquisitions
   const schemaAcquisitionsRef = useRef<Map<string, Acquisition>>(new Map());
+
+  // Schema rules run in Python: once a schema with rules is chosen or
+  // attached, start loading the rules runtime in the background so
+  // validation does not wait for it later.
+  const rulesBySchemaRef = useRef<Map<string, boolean>>(new Map());
+  useEffect(() => {
+    if (dicompareAPI.rulesRequested()) return;
+    const schemaHasRules = (binding: SchemaBinding): boolean => {
+      const cached = rulesBySchemaRef.current.get(binding.schemaId);
+      if (cached !== undefined) return cached;
+      let found = false;
+      try {
+        const parsed = binding.schema.content ? JSON.parse(binding.schema.content) : null;
+        const acqs = parsed?.acquisitions ? Object.values(parsed.acquisitions) as any[] : [];
+        found = acqs.some((a) => Array.isArray(a?.rules) && a.rules.length > 0);
+      } catch {
+        found = false;
+      }
+      rulesBySchemaRef.current.set(binding.schemaId, found);
+      return found;
+    };
+    const needsRules = items.some((item) =>
+      (item.acquisition.validationFunctions?.length ?? 0) > 0 ||
+      (item.attachedSchema ? schemaHasRules(item.attachedSchema) : false)
+    );
+    if (needsRules) dicompareAPI.ensureRules('rules').catch(() => {});
+  }, [items]);
 
   // Helper to get or load schema acquisition
   const getSchemaAcquisition = useCallback(async (
