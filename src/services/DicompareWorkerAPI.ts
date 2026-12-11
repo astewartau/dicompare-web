@@ -24,6 +24,18 @@ export type DicomInput = ParseFile;
 // updates, not the total job duration.
 const DEFAULT_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes of silence
 
+/** A short hash of a string (cache keys). */
+function hashText(text: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 16777619);
+    h2 = (h2 * 31 + c) | 0;
+  }
+  return `${text.length.toString(36)}.${(h1 >>> 0).toString(36)}.${(h2 >>> 0).toString(36)}`;
+}
+
 class DicompareWorkerAPI {
   private worker: Worker | null = null;
   private pendingRequests: Map<string, PendingRequest> = new Map();
@@ -32,6 +44,13 @@ class DicompareWorkerAPI {
   private initialized = false;
   /** Whether the loaded dicompare accepts rows from the WASM reader. */
   private supportsRecords = false;
+  /** Pyodide with pandas and the rules host (rules only; no dicompare install). */
+  private rulesPromise: Promise<void> | null = null;
+  /** Sessions kept in the WASM worker for validation: key -> opened. */
+  private sessions = new Map<string, Promise<boolean>>();
+  private sessionCounter = 0;
+  /** Validation results by input (the matching panel validates every pair). */
+  private validationCache = new Map<string, any[]>();
 
   constructor() {
     this.createWorker();
@@ -96,6 +115,7 @@ class DicompareWorkerAPI {
     this.pendingRequests.clear();
     this.initialized = false;
     this.initializationPromise = null;
+    this.rulesPromise = null;
     if (this.worker) {
       this.worker.terminate();
       this.worker = null;
@@ -214,8 +234,54 @@ class DicompareWorkerAPI {
    * Clear cached session data
    */
   async clearSessionCache(): Promise<void> {
-    await this.ensureInitialized();
-    await this.sendRequest({ type: 'clearCache' });
+    this.validationCache.clear();
+  }
+
+  /**
+   * Start Pyodide with pandas and dicompare's rules host, for schema rules.
+   * Much smaller than the full dicompare install (ensureInitialized).
+   */
+  ensureRules(): Promise<void> {
+    if (!this.rulesPromise) {
+      this.rulesPromise = this.sendRequest<unknown>({ type: 'initRules' })
+        .then(() => undefined)
+        .catch((err) => {
+          this.rulesPromise = null;
+          throw err;
+        });
+    }
+    return this.rulesPromise;
+  }
+
+  /** Run rule jobs (from the WASM validator) in Pyodide: their outcomes. */
+  private async runRules(jobs: any[]): Promise<any[]> {
+    await this.ensureRules();
+    const text = await this.sendRequest<string>({ type: 'runRules', payload: { jobsJson: JSON.stringify(jobs) } });
+    return JSON.parse(text);
+  }
+
+  /**
+   * Keep a session's images in the WASM worker so validation sees every
+   * field of every file, and tag its acquisitions with the session key.
+   * Older sessions beyond the last few are dropped (their acquisitions then
+   * validate against their acquisition table, as before).
+   */
+  private attachSession(acquisitions: UIAcquisition[], recordsJson: string): void {
+    const key = `s${++this.sessionCounter}`;
+    const opened = dicomParsePool.openSession(key, recordsJson).then(
+      () => true,
+      (err) => {
+        console.warn('[DicompareWorkerAPI] Validating against acquisition tables (session not kept):', err);
+        return false;
+      }
+    );
+    this.sessions.set(key, opened);
+    for (const a of acquisitions) (a as any).sessionKey = key;
+    while (this.sessions.size > 4) {
+      const oldest = this.sessions.keys().next().value as string;
+      this.sessions.delete(oldest);
+      dicomParsePool.dropSession(oldest).catch(() => {});
+    }
   }
 
   // ==========================================================================
@@ -298,9 +364,8 @@ class DicompareWorkerAPI {
     onProgress?: (progress: { currentFile: number; totalFiles: number; currentOperation: string; percentage: number }) => void
   ): Promise<UIAcquisition[]> {
     const total = files.length;
-    // Python is needed later for validation; load it in the background.
-    const init = this.ensureInitialized();
-    init.catch(() => {});
+    // Python is needed later only for schema rules; load that in the background.
+    this.ensureRules().catch(() => {});
 
     const readWhole = async (): Promise<FileObject[]> =>
       Promise.all(files.map(async f => ({
@@ -320,7 +385,7 @@ class DicompareWorkerAPI {
       });
     } catch (err) {
       console.warn('[DicompareWorkerAPI] WASM header reader unavailable, reading whole files:', err);
-      await init;
+      await this.ensureInitialized();
       return this.analyzeFilesInPython(await readWhole(), onProgress);
     }
 
@@ -329,7 +394,9 @@ class DicompareWorkerAPI {
       const result = await dicomParsePool.analyze(parsed.recordsJson);
       if (result.status === 0) {
         onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Done', percentage: 100 });
-        return JSON.parse(result.text) as UIAcquisition[];
+        const acquisitions = JSON.parse(result.text) as UIAcquisition[];
+        this.attachSession(acquisitions, parsed.recordsJson);
+        return acquisitions;
       }
       if (result.status === 1) {
         throw new Error(result.text);
@@ -340,7 +407,7 @@ class DicompareWorkerAPI {
     if (!this.initialized) {
       onProgress?.({ currentFile: total, totalFiles: total, currentOperation: 'Loading Python...', percentage: 50 });
     }
-    await init;
+    await this.ensureInitialized();
     if (!this.supportsRecords) {
       console.warn('[DicompareWorkerAPI] This dicompare version cannot take parsed headers; reading whole files');
       return this.analyzeFilesInPython(await readWhole(), onProgress);
@@ -476,8 +543,6 @@ class DicompareWorkerAPI {
     getSchemaContent?: (id: string) => Promise<string | null>,
     acquisitionIndex?: string
   ): Promise<any[]> {
-    await this.ensureInitialized();
-
     // Fetch schema content on main thread (has fetch access)
     let schemaContent: string;
     if (getSchemaContent) {
@@ -493,18 +558,7 @@ class DicompareWorkerAPI {
       }
       schemaContent = await response.text();
     }
-
-    // Convert acquisition to format Python expects
-    const acquisitionData = this.acquisitionToPythonDict(acquisition);
-
-    return this.sendRequest({
-      type: 'validateAcquisition',
-      payload: {
-        acquisition: acquisitionData,
-        schemaContent,
-        acquisitionIndex: acquisitionIndex ? parseInt(acquisitionIndex) : undefined
-      }
-    });
+    return this.validate(acquisition, schemaContent, acquisitionIndex ? parseInt(acquisitionIndex) : undefined);
   }
 
   /**
@@ -514,20 +568,31 @@ class DicompareWorkerAPI {
     dataAcquisition: UIAcquisition,
     schemaAcquisition: UIAcquisition
   ): Promise<any[]> {
-    await this.ensureInitialized();
+    return this.validate(dataAcquisition, this.acquisitionToSchemaJson(schemaAcquisition), 0);
+  }
 
-    // Convert the schema acquisition to schema JSON format
-    const schemaContent = this.acquisitionToSchemaJson(schemaAcquisition);
-    const acquisitionData = this.acquisitionToPythonDict(dataAcquisition);
+  /**
+   * Validation runs in dicompare's WASM core (the first parse worker): against
+   * every image of the acquisition when its session is loaded, else against
+   * the acquisition table. Only the schema's Python rules go to Pyodide.
+   */
+  private async validate(acquisition: UIAcquisition, schemaContent: string, index?: number): Promise<any[]> {
+    const payload = this.acquisitionToPythonDict(acquisition);
+    const key = (acquisition as any).sessionKey as string | undefined;
+    const kept = key ? this.sessions.get(key) : undefined;
+    const sessionKey = kept && (await kept) ? key! : null;
+    const acquisitionJson = JSON.stringify(payload);
+    const cacheKey = `${sessionKey}|${index ?? ''}|${hashText(acquisitionJson)}|${hashText(schemaContent)}`;
+    const cached = this.validationCache.get(cacheKey);
+    if (cached) return cached;
 
-    return this.sendRequest({
-      type: 'validateAcquisition',
-      payload: {
-        acquisition: acquisitionData,
-        schemaContent,
-        acquisitionIndex: 0
-      }
-    });
+    const { results, jobs } = await dicomParsePool.validate(sessionKey, acquisitionJson, schemaContent, index ?? null);
+    let out = results;
+    if (jobs.length > 0) {
+      out = await dicomParsePool.finish(results, await this.runRules(jobs));
+    }
+    this.validationCache.set(cacheKey, out);
+    return out;
   }
 
   private acquisitionToPythonDict(acquisition: UIAcquisition): Record<string, any> {

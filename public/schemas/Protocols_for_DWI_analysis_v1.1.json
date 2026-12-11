@@ -1,7 +1,7 @@
 {
   "name": "Protocols for DWI analysis",
   "description": "**Overview:** Diffusion-weighted MRI enable the quantification of brain microstructure and structural connectivity in the living human brain using various modeling and analysis approaches. Each of such modeling and analysis approaches have specific requirements in terms of b-values, diffusion-weighting gradients, and others. Here we provide an overview of minimum and/or recommended protocol settings.\n\n**Imaging hardware:** The definition of number of b-values, gradient directions, and others generalize across scanners, but settings such as echo time or repetition time might require customization depending on the available hardware. Therefore the ***intended use*** is primarily the evaluation of compatibility of users' data with modeling and analysis approaches.\n\n**Modeling approaches:**\n- Diffusion Tensor Imaging (DTI)\n- Diffusion Kurtosis Imaging (DKI)\n- Standard Model Imaging (SMI)\n- Neurite Orientation Dispersion and Density Imaging (NODDI)\n- Axon diameter mapping\n\n**Supplementary data:** Diffusion-weighted MRI is impacted by imaging artifacts and thermal noise. Subject motion, noise, and numerous imaging artifacts reduce image quality, degrade anatomical reliability, and lower the accuracy, precision, and robustness of modeling. These artifacts can be mitigated through preprocessing if supplementary data is available using [widely adopted pipelines](https://neurodesk.org/edu/examples/diffusion_imaging/qsiprep.html). Supplementary data might include reverse-phase encoded data or structural MRI data.\n\n\n**References:**\n1. Basser PJ. Inferring microstructural features and the physiological state of tissues from diffusion-weighted images. NMR Biomed. 1995;8:333\u201344.\n2. Jensen JH, Helpern JA, Ramani A, Lu H, Kaczynski K. Diffusional kurtosis imaging: The quantification of non-gaussian water diffusion by means of magnetic resonance imaging. Magn Reson Med. 2005;53:1432\u201340.\n3. Novikov DS, Veraart J, Jelescu IO, Fieremans E. Rotationally-invariant mapping of scalar and orientational metrics of neuronal microstructure with diffusion MRI. Neuroimage. 2018;174:518\u201338.\n4. Zhang H, Schneider T, Wheeler-Kingshott CA, Alexander DC. NODDI: practical in vivo neurite orientation dispersion and density imaging of the human brain. Neuroimage. 2012;61:1000\u201316.\n5. Palombo M, Ianus A, Guerreri M, Nunes D, Alexander DC, Shemesh N, et al. SANDI: A compartment-based model for non-invasive apparent soma and neurite imaging by diffusion MRI. Neuroimage. 2020;215:116835.\n6. Veraart J, Raven EP, Edwards LJ, Weiskopf N, Jones DK. The variability of MR axon radii estimates in the human white matter. Hum Brain Mapp. 2021;42:2201\u201313.\n7. Coelho S, Liao Y, Szczepankiewicz F, Veraart J, Chung S, Lui YW, Novikov DS, Fieremans E. Assessment of precision and accuracy of brain white matter microstructure using combined diffusion MRI and relaxometry. Hum Brain Mapp. 2024 Jun 15;45(9):e26725.\n\n**Disclaimer:** This list is not exhaustive. Please contact authors to suggest additional models or modeling approaches and we can update accordingly.\n\n",
-  "version": "1.1",
+  "version": "1.2",
   "authors": [
     "Jelle Veraart",
     "Santiago Coelho"
@@ -61,7 +61,8 @@
           "field": "AccelerationFactorPE",
           "tag": "derived",
           "min": 1,
-          "max": 2
+          "max": 2,
+          "optional": true
         },
         {
           "field": "MagneticFieldStrength",
@@ -72,19 +73,22 @@
         {
           "field": "ImagedNucleus",
           "tag": "0018,0085",
-          "value": "1H"
+          "value": "1H",
+          "optional": true
         },
         {
           "field": "TransmitCoilName",
           "tag": "0018,1251",
           "value": "Body",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "CoilCombinationMethod",
           "tag": "derived",
           "value": "Adaptive Combine",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "NumberOfAverages",
@@ -248,7 +252,8 @@
           "field": "AccelerationFactorPE",
           "tag": "derived",
           "min": 1,
-          "max": 2
+          "max": 2,
+          "optional": true
         },
         {
           "field": "MagneticFieldStrength",
@@ -259,19 +264,22 @@
         {
           "field": "ImagedNucleus",
           "tag": "0018,0085",
-          "value": "1H"
+          "value": "1H",
+          "optional": true
         },
         {
           "field": "TransmitCoilName",
           "tag": "0018,1251",
           "value": "Body",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "CoilCombinationMethod",
           "tag": "derived",
           "value": "Adaptive Combine",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "NumberOfAverages",
@@ -497,7 +505,8 @@
           "field": "ReceiveCoilName",
           "tag": "0018,1250",
           "value": "HEA;HEP",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "DiffusionBValue",
@@ -533,13 +542,15 @@
           "tag": "derived",
           "value": 0.52,
           "tolerance": 0.05,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "GradientMode",
           "tag": "derived",
           "value": "Fast",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "MaxDiffGradient",
@@ -550,19 +561,22 @@
           "field": "MultibandFactor",
           "tag": "derived",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelAcquisitionTechnique",
           "tag": "0018,9078",
           "value": "GRAPPA",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "ParallelReductionFactorInPlane",
           "tag": "0018,9069",
           "value": 2,
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "PercentPhaseFieldOfView",
@@ -719,7 +733,8 @@
           "field": "AccelerationFactorPE",
           "tag": "derived",
           "min": 1,
-          "max": 2
+          "max": 2,
+          "optional": true
         },
         {
           "field": "MagneticFieldStrength",
@@ -730,19 +745,22 @@
         {
           "field": "ImagedNucleus",
           "tag": "0018,0085",
-          "value": "1H"
+          "value": "1H",
+          "optional": true
         },
         {
           "field": "TransmitCoilName",
           "tag": "0018,1251",
           "value": "Body",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "CoilCombinationMethod",
           "tag": "derived",
           "value": "Adaptive Combine",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "NumberOfAverages",
@@ -920,7 +938,8 @@
           "field": "AccelerationFactorPE",
           "tag": "derived",
           "min": 1,
-          "max": 2
+          "max": 2,
+          "optional": true
         },
         {
           "field": "MagneticFieldStrength",
@@ -931,19 +950,22 @@
         {
           "field": "ImagedNucleus",
           "tag": "0018,0085",
-          "value": "1H"
+          "value": "1H",
+          "optional": true
         },
         {
           "field": "TransmitCoilName",
           "tag": "0018,1251",
           "value": "Body",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "CoilCombinationMethod",
           "tag": "derived",
           "value": "Adaptive Combine",
-          "severity": "warning"
+          "severity": "warning",
+          "optional": true
         },
         {
           "field": "NumberOfAverages",

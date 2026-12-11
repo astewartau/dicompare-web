@@ -14,11 +14,43 @@ export class Analysis {
 }
 
 /**
+ * A session's images (every field) for validation.
+ */
+export class Session {
+    free(): void;
+    [Symbol.dispose](): void;
+    /**
+     * Acquisition names as the web app shows them.
+     */
+    acquisitionNames(): string[];
+    /**
+     * Whether this session holds the acquisition the web app shows under this name.
+     */
+    has(name: string): boolean;
+    /**
+     * From the parse workers' records JSON. Throws when the session needs
+     * Python (a file only the Python reader reads, or grouping it alone does).
+     */
+    constructor(records_json: string);
+    /**
+     * Validates the web app's acquisition (by protocolName) against a schema
+     * acquisition; falls back to the acquisition's own rows when this
+     * session does not hold it.
+     */
+    validate(ui_acquisition_json: string, schema_json: string, index?: number | null): string;
+}
+
+/**
  * The acquisition table (what `analyze_dicom_files_for_ui` returns, as
  * JSON) from the records JSON `[[name, status, payload], ...]` that the
  * parse workers produce, files in load order.
  */
 export function analyzeRecords(records_json: string, timestamp: string): Analysis;
+
+/**
+ * Result rows with the rule outcomes (from rules_host.run_jobs) filled in.
+ */
+export function finishResults(results_json: string, outcomes_json: string): string;
 
 /**
  * Bytes to read first from a file of this size.
@@ -32,6 +64,11 @@ export function loadOne(path: string, data: Uint8Array | number[], file_size: nu
  */
 export function nextReadSize(have: number, need: number, file_size: number): number;
 
+/**
+ * Validation for an acquisition without images (rows from its table).
+ */
+export function validateRows(ui_acquisition_json: string, schema_json: string, index?: number | null): string;
+
 export function version(): string;
 
 export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembly.Module;
@@ -39,17 +76,26 @@ export type InitInput = RequestInfo | URL | Response | BufferSource | WebAssembl
 export interface InitOutput {
     readonly memory: WebAssembly.Memory;
     readonly __wbg_analysis_free: (a: number, b: number) => void;
+    readonly __wbg_session_free: (a: number, b: number) => void;
     readonly analysis_status: (a: number) => number;
     readonly analysis_text: (a: number) => [number, number];
     readonly analyzeRecords: (a: number, b: number, c: number, d: number) => number;
+    readonly finishResults: (a: number, b: number, c: number, d: number) => [number, number, number, number];
     readonly firstReadSize: (a: number) => number;
     readonly loadOne: (a: number, b: number, c: number, d: number, e: number) => [number, number];
     readonly nextReadSize: (a: number, b: number, c: number) => number;
+    readonly session_acquisitionNames: (a: number) => [number, number];
+    readonly session_has: (a: number, b: number, c: number) => number;
+    readonly session_new: (a: number, b: number) => [number, number, number];
+    readonly session_validate: (a: number, b: number, c: number, d: number, e: number, f: number) => [number, number, number, number];
+    readonly validateRows: (a: number, b: number, c: number, d: number, e: number) => [number, number, number, number];
     readonly version: () => [number, number];
     readonly __wbindgen_externrefs: WebAssembly.Table;
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __externref_table_dealloc: (a: number) => void;
+    readonly __externref_drop_slice: (a: number, b: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

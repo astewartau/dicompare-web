@@ -1,7 +1,13 @@
 /**
  * Pyodide Web Worker
- * Runs all Python/dicompare processing in a background thread
- * to keep the main UI responsive.
+ * Runs Python in a background thread to keep the main UI responsive.
+ *
+ * Validation itself runs in WASM (the parse workers); this worker runs the
+ * schemas' Python rules ('initRules', 'runRules'), which needs only Pyodide,
+ * numpy and pandas and dicompare's rules host. The dicompare package is
+ * installed ('initialize') only for what still needs it: protocol files,
+ * gradient files, field search, test DICOMs, the rule editor, and sessions
+ * the WASM code hands to Python.
  */
 
 /// <reference lib="webworker" />
@@ -9,14 +15,13 @@
 import type { WorkerRequest, WorkerResponse, ProgressPayload } from './workerTypes';
 import { loadPyodide as loadPyodideModule, type PyodideInterface } from 'pyodide';
 import { DICOMPARE_VERSION } from '../version';
+import RULES_HOST_SOURCE from '../wasm/dicompare/rules_host.py?raw';
 
 // Use the official Pyodide types
 type PyodideInstance = PyodideInterface;
 
 let pyodide: PyodideInstance | null = null;
 
-// Validation cache to avoid re-running validation for the same inputs
-const validationCache = new Map<string, any>();
 
 // Detect if running in Electron production (bundled app, no network required)
 function isElectronProduction(): boolean {
@@ -57,18 +62,6 @@ function getWheelBaseUrl(): string {
   return '';
 }
 
-// Simple hash function for cache keys
-function hashValidationInput(acquisition: any, schemaContent: string, acquisitionIndex?: number): string {
-  const input = JSON.stringify({ acquisition, schemaContent, acquisitionIndex });
-  // Simple hash - sum of char codes with position weighting
-  let hash = 0;
-  for (let i = 0; i < input.length; i++) {
-    hash = ((hash << 5) - hash) + input.charCodeAt(i);
-    hash = hash & hash; // Convert to 32-bit integer
-  }
-  return hash.toString(16);
-}
-
 // Helper to send responses
 function sendResponse(response: WorkerResponse): void {
   self.postMessage(response);
@@ -89,6 +82,61 @@ function sendProgress(id: string, progress: ProgressPayload): void {
 // ============================================================================
 // Initialization
 // ============================================================================
+
+let pyodidePromise: Promise<PyodideInstance> | null = null;
+
+/** Start Pyodide once (shared by the rules runtime and the full install). */
+function ensurePyodide(): Promise<PyodideInstance> {
+  if (!pyodidePromise) {
+    pyodidePromise = loadPyodideModule({ indexURL: getPyodideBaseUrl() }).then((p) => {
+      pyodide = p;
+      return p;
+    });
+    pyodidePromise.catch(() => { pyodidePromise = null; });
+  }
+  return pyodidePromise;
+}
+
+let rulesPromise: Promise<void> | null = null;
+
+/**
+ * Pyodide with numpy and pandas and dicompare's rules host
+ * (src/wasm/dicompare/rules_host.py, copied from dicompare by
+ * scripts/build-wasm.sh), as the module `dicompare_rules_host`.
+ */
+function ensureRules(): Promise<void> {
+  if (!rulesPromise) {
+    rulesPromise = (async () => {
+      const t0 = Date.now();
+      const py = await ensurePyodide();
+      await py.loadPackage(['numpy', 'pandas']);
+      py.globals.set('_rules_host_source', RULES_HOST_SOURCE);
+      py.runPython(`
+import sys, types
+_m = types.ModuleType('dicompare_rules_host')
+exec(compile(_rules_host_source, 'rules_host.py', 'exec'), _m.__dict__)
+sys.modules['dicompare_rules_host'] = _m
+del _m, _rules_host_source
+`);
+      console.log(`[Worker] Rules runtime ready in ${Date.now() - t0}ms`);
+    })();
+    rulesPromise.catch(() => { rulesPromise = null; });
+  }
+  return rulesPromise;
+}
+
+/** Run rule jobs from the WASM validator: outcomes as JSON text. */
+async function handleRunRules(id: string, payload: { jobsJson: string }): Promise<void> {
+  await ensureRules();
+  pyodide!.globals.set('rule_jobs_json', payload.jobsJson);
+  const result = pyodide!.runPython(`
+import dicompare_rules_host
+dicompare_rules_host.run_jobs_json(rule_jobs_json)
+`);
+  sendSuccess(id, result as string);
+}
+
+let fullInit: Promise<{ pyodideVersion: string; dicompareVersion: string; supportsRecords: boolean }> | null = null;
 
 async function initializePyodide(requestId?: string): Promise<{ pyodideVersion: string; dicompareVersion: string; supportsRecords: boolean }> {
   console.log('[Worker] Initializing Pyodide...');
@@ -114,16 +162,14 @@ async function initializePyodide(requestId?: string): Promise<{ pyodideVersion: 
   // Load Pyodide using the npm package (works with ES modules)
   reportProgress('Loading Python runtime...', 10);
 
-  pyodide = await loadPyodideModule({
-    indexURL: pyodideBaseUrl,
-  });
+  const py = await ensurePyodide();
 
   const loadTime = Date.now() - startTime;
   console.log(`[Worker] Pyodide loaded in ${loadTime}ms`);
 
   // Install core packages
   reportProgress('Installing core packages...', 30);
-  await pyodide.loadPackage(['micropip', 'sqlite3']);
+  await py.loadPackage(['micropip', 'sqlite3']);
 
   // In Electron production, pre-load all Pyodide packages from local storage
   // This prevents micropip from trying to fetch dependencies from PyPI
@@ -132,7 +178,7 @@ async function initializePyodide(requestId?: string): Promise<{ pyodideVersion: 
     console.log('[Worker] Pre-loading Pyodide packages for offline use...');
     // Load all required Pyodide built-in packages from local storage
     // These will be loaded from indexURL (our local pyodide/ folder)
-    await pyodide.loadPackage([
+    await py.loadPackage([
       'numpy', 'pandas', 'scipy', 'tqdm', 'jsonschema',
       'python-dateutil', 'pytz', 'six', 'attrs', 'packaging',
       'typing-extensions', 'setuptools', 'pillow', 'matplotlib',
@@ -209,12 +255,12 @@ print("[Worker] dicompare modules imported successfully")
 `;
   }
 
-  await pyodide.runPythonAsync(installCode);
+  await py.runPythonAsync(installCode);
 
   reportProgress('Finalizing...', 90);
 
   // Get versions
-  const versionResult = await pyodide.runPython(`
+  const versionResult = await py.runPython(`
 import json
 import sys
 import dicompare
@@ -402,61 +448,6 @@ json.dumps(acquisitions, default=str)
   `);
 
   sendSuccess(id, JSON.parse(result as string));
-}
-
-async function handleValidateAcquisition(
-  id: string,
-  payload: { acquisition: any; schemaContent: string; acquisitionIndex?: number }
-): Promise<void> {
-  if (!pyodide) throw new Error('Pyodide not initialized');
-
-  const { acquisition, schemaContent, acquisitionIndex } = payload;
-
-  // Check cache first
-  const cacheKey = hashValidationInput(acquisition, schemaContent, acquisitionIndex);
-  const cachedResult = validationCache.get(cacheKey);
-  if (cachedResult) {
-    console.log('[Worker] Returning cached validation result');
-    sendSuccess(id, cachedResult);
-    return;
-  }
-
-  pyodide.globals.set('acquisition_data', acquisition);
-  pyodide.globals.set('schema_content', schemaContent);
-  pyodide.globals.set('schema_acquisition_index', acquisitionIndex ?? null);
-
-  const result = await pyodide.runPython(`
-import json
-from dicompare.interface import validate_acquisition_direct
-
-acq_data = acquisition_data if not hasattr(acquisition_data, 'to_py') else acquisition_data.to_py()
-schema_str = schema_content if not hasattr(schema_content, 'to_py') else schema_content.to_py()
-acq_index = schema_acquisition_index if not hasattr(schema_acquisition_index, 'to_py') else schema_acquisition_index.to_py()
-
-results = validate_acquisition_direct(acq_data, schema_str, acq_index)
-json.dumps(results, default=str)
-  `);
-
-  const parsedResult = JSON.parse(result as string);
-
-  // Debug: Log validation results to help identify wrong actualValue issues
-  console.log('[Worker] Validation results:', JSON.stringify(parsedResult, null, 2));
-
-  // Log any suspicious actualValue values (like simple numbers that might be counts/indices)
-  const suspiciousResults = parsedResult.filter((r: any) =>
-    r.actualValue !== undefined &&
-    typeof r.actualValue === 'number' &&
-    r.actualValue >= 0 && r.actualValue <= 10
-  );
-  if (suspiciousResults.length > 0) {
-    console.warn('[Worker] Suspicious actualValue results (might be counts/indices instead of values):', suspiciousResults);
-  }
-
-  // Store in cache
-  validationCache.set(cacheKey, parsedResult);
-  console.log('[Worker] Cached validation result');
-
-  sendSuccess(id, parsedResult);
 }
 
 async function handleLoadProtocolFile(
@@ -683,11 +674,8 @@ json.dumps({
 async function handleClearCache(id: string): Promise<void> {
   if (!pyodide) throw new Error('Pyodide not initialized');
 
-  // Clear validation cache. There is no longer a persistent Python-side session
-  // cache to clear — the parsed session DataFrame is now returned directly from
-  // analysis rather than stashed in a module global.
-  validationCache.clear();
-  console.log('[Worker] Validation cache cleared');
+  // Nothing is cached here any more: validation (and its cache) moved to
+  // DicompareWorkerAPI and the WASM workers.
 
   sendSuccess(id, { cleared: true });
 }
@@ -713,8 +701,19 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
 
   try {
     switch (type) {
+      case 'initRules':
+        await ensureRules();
+        sendSuccess(id, { ready: true });
+        break;
+      case 'runRules':
+        await handleRunRules(id, request.payload);
+        break;
       case 'initialize': {
-        const versions = await initializePyodide(id);
+        if (!fullInit) {
+          fullInit = initializePyodide(id);
+          fullInit.catch(() => { fullInit = null; });
+        }
+        const versions = await fullInit;
         sendResponse({ type: 'ready', payload: versions });
         sendSuccess(id, versions);
         break;
@@ -727,9 +726,6 @@ self.onmessage = async (event: MessageEvent<WorkerRequest>) => {
         break;
       case 'analyzeBatch':
         await handleAnalyzeBatch(id, request.payload);
-        break;
-      case 'validateAcquisition':
-        await handleValidateAcquisition(id, request.payload);
         break;
       case 'loadProtocolFile':
         await handleLoadProtocolFile(id, request.payload);

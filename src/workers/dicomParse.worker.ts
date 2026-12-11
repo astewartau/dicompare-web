@@ -9,12 +9,15 @@
  * read whole and returned for Python to parse.
  *
  * It also builds the acquisition table from all files' rows ('analyze'), with
- * the same Rust code, so acquisitions show without Python.
+ * the same Rust code, so acquisitions show without Python, and validates
+ * acquisitions against schemas ('session', 'validate', 'finish'): the first
+ * worker keeps each loaded session's images (every field) for that. Python
+ * (Pyodide) only runs the schema's rules, which 'validate' returns as jobs.
  */
 
 /// <reference lib="webworker" />
 
-import init, { loadOne, firstReadSize, nextReadSize, analyzeRecords } from '../wasm/dicompare/dicompare';
+import init, { loadOne, firstReadSize, nextReadSize, analyzeRecords, Session, validateRows, finishResults } from '../wasm/dicompare/dicompare';
 
 export interface ParseFile {
   name: string;
@@ -25,15 +28,23 @@ export interface ParseFile {
 export type ParseRequest =
   | { type: 'parse'; id: number; files: ParseFile[] }
   | { type: 'analyze'; id: number; recordsJson: string; timestamp: string }
+  | { type: 'session'; id: number; key: string; recordsJson: string }
+  | { type: 'dropSession'; id: number; key: string }
+  | { type: 'validate'; id: number; key: string | null; acquisitionJson: string; schemaJson: string; index: number | null }
+  | { type: 'finish'; id: number; resultsJson: string; outcomesJson: string }
   | { type: 'init' };
 
 export type ParseResponse =
   | { type: 'ready' }
   | { type: 'analyzed'; id: number; status: number; text: string }
+  | { type: 'done'; id: number; text: string }
   | { type: 'result'; id: number; results: string[]; fallback: { index: number; buffer: ArrayBuffer }[] }
   | { type: 'error'; id?: number; message: string };
 
 let ready: Promise<unknown> | null = null;
+
+/** Loaded sessions (images with every field), by key, for validation. */
+const sessions = new Map<string, Session>();
 
 function ensureInit(): Promise<unknown> {
   if (!ready) ready = init();
@@ -85,6 +96,32 @@ self.onmessage = async (event: MessageEvent<ParseRequest>) => {
       const out = { type: 'analyzed', id: msg.id, status: result.status, text: result.text } satisfies ParseResponse;
       result.free();
       (self as unknown as Worker).postMessage(out);
+      return;
+    }
+    if (msg.type === 'session') {
+      sessions.get(msg.key)?.free();
+      sessions.set(msg.key, new Session(msg.recordsJson));
+      (self as unknown as Worker).postMessage({ type: 'done', id: msg.id, text: '' } satisfies ParseResponse);
+      return;
+    }
+    if (msg.type === 'dropSession') {
+      sessions.get(msg.key)?.free();
+      sessions.delete(msg.key);
+      (self as unknown as Worker).postMessage({ type: 'done', id: msg.id, text: '' } satisfies ParseResponse);
+      return;
+    }
+    if (msg.type === 'validate') {
+      const session = msg.key ? sessions.get(msg.key) : undefined;
+      const index = msg.index ?? undefined;
+      const text = session
+        ? session.validate(msg.acquisitionJson, msg.schemaJson, index)
+        : validateRows(msg.acquisitionJson, msg.schemaJson, index);
+      (self as unknown as Worker).postMessage({ type: 'done', id: msg.id, text } satisfies ParseResponse);
+      return;
+    }
+    if (msg.type === 'finish') {
+      const text = finishResults(msg.resultsJson, msg.outcomesJson);
+      (self as unknown as Worker).postMessage({ type: 'done', id: msg.id, text } satisfies ParseResponse);
       return;
     }
     const results: string[] = [];

@@ -90,6 +90,61 @@ class DicomParsePool {
     });
   }
 
+  /** A request to the first worker (which keeps the sessions), answered with 'done'. */
+  private call(msg: ParseRequest & { id: number }): Promise<string> {
+    const w = this.workers[0];
+    return new Promise<string>((resolve, reject) => {
+      const onMsg = (e: MessageEvent<ParseResponse>) => {
+        const m = e.data;
+        if ((m.type === 'done' || m.type === 'error') && m.id === msg.id) {
+          w.removeEventListener('message', onMsg);
+          if (m.type === 'error') reject(new Error(m.message));
+          else resolve(m.text);
+        }
+      };
+      w.addEventListener('message', onMsg);
+      w.postMessage(msg);
+    });
+  }
+
+  private nextCallId = 0;
+
+  private callId(): number {
+    return -2e9 + (this.nextCallId++ % 1e9);
+  }
+
+  /**
+   * Keep a session's images (every field of every file) in the first worker
+   * for validation, under `key`. Rejects when the session needs Python.
+   */
+  async openSession(key: string, recordsJson: string): Promise<void> {
+    await this.start();
+    await this.call({ type: 'session', id: this.callId(), key, recordsJson });
+  }
+
+  async dropSession(key: string): Promise<void> {
+    if (!this.ready) return;
+    await this.call({ type: 'dropSession', id: this.callId(), key });
+  }
+
+  /**
+   * Validate a web-app acquisition against a schema acquisition: against the
+   * images of session `key` when given, else against the acquisition's own
+   * rows. Returns {results, jobs} (rule rows pending until finish()).
+   */
+  async validate(key: string | null, acquisitionJson: string, schemaJson: string, index: number | null): Promise<{ results: any[]; jobs: any[] }> {
+    await this.start();
+    const text = await this.call({ type: 'validate', id: this.callId(), key, acquisitionJson, schemaJson, index });
+    return JSON.parse(text);
+  }
+
+  /** Result rows with the rule outcomes filled in. */
+  async finish(results: any[], outcomes: any[]): Promise<any[]> {
+    await this.start();
+    const text = await this.call({ type: 'finish', id: this.callId(), resultsJson: JSON.stringify(results), outcomesJson: JSON.stringify(outcomes) });
+    return JSON.parse(text);
+  }
+
   /** Stop the workers (they are started again on the next parse). */
   dispose(): void {
     this.workers.forEach(w => w.terminate());

@@ -19,7 +19,8 @@ export type WorkerRequest =
   | { id: RequestId; type: 'analyzeFiles'; payload: { fileNames: string[]; fileContents: ArrayBuffer[] } }
   | { id: RequestId; type: 'analyzeRecords'; payload: { recordsJson: string; fallbackNames: string[]; fallbackContents: ArrayBuffer[] } }
   | { id: RequestId; type: 'analyzeBatch'; payload: { fileNames: string[]; fileContents: ArrayBuffer[]; batchIndex: number; totalBatches: number } }
-  | { id: RequestId; type: 'validateAcquisition'; payload: { acquisition: any; schemaContent: string; acquisitionIndex?: number } }
+  | { id: RequestId; type: 'initRules'; payload?: undefined }
+  | { id: RequestId; type: 'runRules'; payload: { jobsJson: string } }
   | { id: RequestId; type: 'loadProtocolFile'; payload: { fileContent: ArrayBuffer; fileName: string; fileType: string } }
   | { id: RequestId; type: 'loadGradientFile'; payload: { files: Record<string, string>; bMax: number | null } }
   | { id: RequestId; type: 'attachGradientFiles'; payload: { acquisitions: any[]; files: Array<{ name: string; content: string }> } }
